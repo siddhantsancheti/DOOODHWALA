@@ -1,0 +1,515 @@
+diff --git a/mobile-app/src/screens/customer/CheckoutScreen.tsx b/mobile-app/src/screens/customer/CheckoutScreen.tsx
+index 03ecb2f..cbd6d05 100644
+--- a/mobile-app/src/screens/customer/CheckoutScreen.tsx
++++ b/mobile-app/src/screens/customer/CheckoutScreen.tsx
+@@ -6,7 +6,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
+ import { useAuth } from '../../hooks/useAuth';
+ import { useQuery } from '@tanstack/react-query';
+ import { apiRequest } from '../../lib/queryClient';
+-import { Banknote, ShieldCheck, ArrowLeft, Smartphone } from 'lucide-react-native';
++import { ShieldCheck, ArrowLeft, Smartphone } from 'lucide-react-native';
+ import { useTranslation } from '../../contexts/LanguageContext';
+ // Lazy import to prevent native module crash on startup
+ let RazorpayCheckout: any = null;
+@@ -31,7 +31,6 @@ export default function CheckoutScreen({ route, navigation }: any) {
+   const groupId = route.params?.groupId || null;
+   const unassignAfter = route.params?.unassignAfter || false;
+   const [isProcessing, setIsProcessing] = useState(false);
+-  const [method, setMethod] = useState<'online' | 'cod'>('online');
+ 
+   const { data: groupBill, isLoading: groupLoading } = useQuery<any>({
+     queryKey: [`/api/groups/${groupId}/bill`],
+@@ -128,49 +127,6 @@ export default function CheckoutScreen({ route, navigation }: any) {
+     }
+   };
+ 
+-  const handleCODOrder = async () => {
+-    setIsProcessing(true);
+-    try {
+-      const codRes = await apiRequest({
+-        url: '/api/payments/cod/create-order', method: 'POST',
+-        body: {
+-          amount, orderId,
+-          // No fake fallbacks — the server derives customer/milkman from the bill.
+-          customerId: customerProfile?.id ?? null,
+-          milkmanId: customerProfile?.assignedMilkmanId ?? null,
+-          description,
+-          customerPhone: user?.phone?.replace('+91', '') || user?.phone,
+-          deliveryAddress: customerProfile?.address || 'Delivery location',
+-          userId: user?.id,
+-          paymentType,
+-          groupId,
+-        },
+-      });
+-      const resp: any = await codRes.json();
+-      if (resp.success) {
+-        if (resp.codOTP) {
+-          // Show the code and hold the screen until they acknowledge it — the
+-          // old version auto-navigated after 2 seconds, which was long enough
+-          // to lose a code the customer had not written down yet.
+-          Alert.alert(
+-            `Your code is ${resp.codOTP}`,
+-            `Tell this code to your milkman when you pay ₹${amount} in cash. It is also saved in your notifications.`,
+-            [{ text: 'Got it', onPress: () => navigation.navigate('CustomerHome') }],
+-          );
+-        } else {
+-          Alert.alert(
+-            'Cash payment ready',
+-            `Pay ₹${amount} in cash. Your payment code is in your notifications — show it to your milkman.`,
+-            [{ text: 'OK', onPress: () => navigation.navigate('CustomerHome') }],
+-          );
+-        }
+-      } else throw new Error(resp.message || 'Failed to place COD order');
+-    } catch (e: any) {
+-      Alert.alert('Order Failed', e.message || "Failed to place order. Please try again.");
+-      setIsProcessing(false);
+-    }
+-  };
+-
+   if (profileLoading || (paymentType === 'consolidated' && groupLoading)) {
+     return (
+       <View style={styles.loaderContainer}>
+@@ -214,19 +170,13 @@ export default function CheckoutScreen({ route, navigation }: any) {
+           )}
+         </View>
+ 
+-        {/* Two real choices. The old screen listed ten payment buttons — Google
+-            Pay, PhonePe, cards, wallets — that every one opened the same
+-            Razorpay sheet, which then asked for the method again. Razorpay owns
+-            method selection; this screen only asks pay-now or pay-on-delivery. */}
+-        <Text style={styles.sectionLabel} numberOfLines={1}>{t('howToPay')}</Text>
++        {/* One way to pay, so nothing to choose between. The heading states
++            what is accepted instead of asking "how will you pay?", which reads
++            oddly above a single answer. Razorpay owns the real method
++            selection — UPI, card, net banking — on its own sheet. */}
++        <Text style={styles.sectionLabel} numberOfLines={1}>{t('payment')}</Text>
+ 
+-        <TouchableOpacity
+-          style={[styles.option, method === 'online' && styles.optionActive]}
+-          onPress={() => setMethod('online')}
+-          activeOpacity={0.8}
+-          accessibilityRole="radio"
+-          accessibilityState={{ selected: method === 'online' }}
+-        >
++        <View style={[styles.option, styles.optionActive]}>
+           <View style={[styles.optionIcon, { backgroundColor: isDark ? 'rgba(37,99,235,0.2)' : '#E4EAF3' }]}>
+             <Smartphone size={20} color={colors.primary} />
+           </View>
+@@ -234,39 +184,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
+             <Text style={styles.optionTitle} numberOfLines={1}>{t('payOnline')}</Text>
+             <Text style={styles.optionDesc} numberOfLines={2}>{t('payOnlineDesc')}</Text>
+           </View>
+-          <View style={[styles.radio, method === 'online' && styles.radioOn]}>
+-            {method === 'online' && <View style={styles.radioDot} />}
+-          </View>
+-        </TouchableOpacity>
+-
+-        <TouchableOpacity
+-          style={[styles.option, method === 'cod' && styles.optionActive]}
+-          onPress={() => setMethod('cod')}
+-          activeOpacity={0.8}
+-          accessibilityRole="radio"
+-          accessibilityState={{ selected: method === 'cod' }}
+-        >
+-          <View style={[styles.optionIcon, { backgroundColor: isDark ? 'rgba(22,163,74,0.2)' : '#DFF0E6' }]}>
+-            <Banknote size={20} color="#2F7D5B" />
+-          </View>
+-          <View style={styles.optionText}>
+-            <Text style={styles.optionTitle} numberOfLines={1}>{t('cashOnDelivery')}</Text>
+-            <Text style={styles.optionDesc} numberOfLines={2}>{t('codDesc')}</Text>
+-          </View>
+-          <View style={[styles.radio, method === 'cod' && styles.radioOn]}>
+-            {method === 'cod' && <View style={styles.radioDot} />}
+-          </View>
+-        </TouchableOpacity>
+-
+-        {/* Only what changes by choice — three lines, not a wall of features. */}
+-        {method === 'cod' && (
+-          <View style={styles.note}>
+-            <Text style={styles.noteTitle} numberOfLines={1}>{t('atDelivery')}</Text>
+-            <Text style={styles.noteLine}>1. {t('codStep1')} ₹{amount}</Text>
+-            <Text style={styles.noteLine}>2. {t('codStep2')}</Text>
+-            <Text style={styles.noteLine}>3. {t('codStep3')}</Text>
+-          </View>
+-        )}
++        </View>
+       </ScrollView>
+ 
+       {/* The action stays pinned so it is reachable without scrolling back —
+@@ -275,8 +193,8 @@ export default function CheckoutScreen({ route, navigation }: any) {
+           is the worst place in the app for this to happen. */}
+       <View style={[styles.footer, { paddingBottom: 16 + insets.bottom }]}>
+         <TouchableOpacity
+-          style={[styles.payBtn, method === 'cod' && styles.payBtnCod, isProcessing && styles.payBtnBusy]}
+-          onPress={method === 'cod' ? handleCODOrder : handleRazorpayPayment}
++          style={[styles.payBtn, isProcessing && styles.payBtnBusy]}
++          onPress={handleRazorpayPayment}
+           disabled={isProcessing}
+           activeOpacity={0.85}
+         >
+@@ -284,7 +202,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
+             ? <ActivityIndicator color="#FFFFFF" />
+             : (
+               <Text style={styles.payBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
+-                {method === 'cod' ? `${t('confirmOrder')} · ₹${amount}` : `${t('pay')} ₹${amount}`}
++                {`${t('pay')} ₹${amount}`}
+               </Text>
+             )}
+         </TouchableOpacity>
+@@ -292,7 +210,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
+         <View style={styles.secureRow}>
+           <ShieldCheck size={13} color={colors.mutedForeground} />
+           <Text style={styles.secureText} numberOfLines={2}>
+-            {method === 'cod' ? t('nothingChargedNow') : t('securedByRazorpay')}
++            {t('securedByRazorpay')}
+           </Text>
+         </View>
+       </View>
+@@ -346,19 +264,7 @@ const createStyles = (colors: any, isDark: boolean, fontFamily: string, fontFami
+   optionText: { flex: 1, minWidth: 0 },
+   optionTitle: { fontSize: 16, color: colors.foreground, fontFamily: fontFamilyBold, fontWeight: '700' },
+   optionDesc: { fontSize: 13, color: colors.mutedForeground, fontFamily, marginTop: 2, lineHeight: 18 },
+-  radio: {
+-    width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.border,
+-    justifyContent: 'center', alignItems: 'center',
+-  },
+-  radioOn: { borderColor: colors.primary },
+-  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
+ 
+-  note: {
+-    backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
+-    borderRadius: 14, padding: 16, marginTop: 6, gap: 4,
+-  },
+-  noteTitle: { fontSize: 13, color: colors.foreground, fontFamily: fontFamilyBold, fontWeight: '700', marginBottom: 2 },
+-  noteLine: { fontSize: 13, color: colors.mutedForeground, fontFamily, lineHeight: 20 },
+ 
+   footer: {
+     paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16,
+@@ -368,7 +274,6 @@ const createStyles = (colors: any, isDark: boolean, fontFamily: string, fontFami
+     height: 54, borderRadius: 14, backgroundColor: colors.primary,
+     justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16,
+   },
+-  payBtnCod: { backgroundColor: colors.success },
+   payBtnBusy: { opacity: 0.7 },
+   payBtnText: { fontSize: 17, color: '#FFFFFF', fontFamily: fontFamilyBold, fontWeight: '700' },
+   secureRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },
+diff --git a/mobile-app/src/screens/milkman/MilkmanDashboardScreen.tsx b/mobile-app/src/screens/milkman/MilkmanDashboardScreen.tsx
+index 333da12..0691aa7 100644
+--- a/mobile-app/src/screens/milkman/MilkmanDashboardScreen.tsx
++++ b/mobile-app/src/screens/milkman/MilkmanDashboardScreen.tsx
+@@ -13,7 +13,7 @@ import { apiRequest, queryClient } from '../../lib/queryClient';
+ import { LinearGradient } from 'expo-linear-gradient';
+ import {
+   CheckCircle, X, Phone, MessageCircle, ChevronRight, TrendingUp, BarChart3, AlertCircle,
+-  Clock, Send, MessageSquare, Bell, Plus, IndianRupee, Edit, Trash2, Banknote, Receipt, Calendar, Wifi, WifiOff,
++  Clock, Send, MessageSquare, Bell, Plus, IndianRupee, Edit, Trash2, Receipt, Calendar, Wifi, WifiOff,
+   Moon, Sun, Languages, LogOut, Headset, Check, Truck, Settings, User, Navigation, Package, DollarSign, Users, ClipboardList
+ } from 'lucide-react-native';
+ import { lightColors, darkColors, fontSize, fontWeight, borderRadius, spacing, shadows } from '../../theme';
+@@ -76,8 +76,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
+   const [newProduct, setNewProduct] = useState({ name: "", price: "" });
+   const [showEarningsModal, setShowEarningsModal] = useState(false);
+   const [editingPricing, setEditingPricing] = useState<any>(null);
+-  const [showCODModal, setShowCODModal] = useState(false);
+-  const [codOtp, setCodOtp] = useState("");
+   const [editingProduct, setEditingProduct] = useState<any>(null);
+   const [isAddingProduct, setIsAddingProduct] = useState(false);
+   const [selectedAnalyticsCustomer, setSelectedAnalyticsCustomer] = useState<any>(null);
+@@ -385,12 +383,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
+     },
+   });
+ 
+-  const { data: codPayments = [], refetch: refetchCODPayments } = useQuery<any[]>({
+-    queryKey: ["/api/payments/cod/pending", milkmanProfile?.id],
+-    enabled: !!milkmanProfile?.id,
+-    refetchInterval: 12000, // live: pending cash payments appear automatically
+-  });
+-
+   const { data: milkmanBills = [] } = useQuery<any[]>({
+     queryKey: [`/api/bills/milkman?milkmanId=${milkmanProfile?.id}`],
+     enabled: !!milkmanProfile?.id,
+@@ -434,25 +426,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
+     return { total, byDate, orderCount: msgs.length };
+   };
+ 
+-  const verifyOtpMutation = useMutation({
+-    mutationFn: async ({ paymentId, otp }: { paymentId: number; otp: string }) => {
+-      return await apiRequest({
+-        url: "/api/payments/cod/verify-otp",
+-        method: "POST",
+-        body: { paymentId, otp }
+-      });
+-    },
+-    onSuccess: () => {
+-      queryClient.invalidateQueries({ queryKey: ["/api/payments/cod/pending", milkmanProfile?.id] });
+-      queryClient.invalidateQueries({ queryKey: ["/api/orders/milkman"] });
+-      setShowCODModal(false);
+-      Alert.alert("Success", "COD payment verified successfully");
+-    },
+-    onError: (error: any) => {
+-      Alert.alert("Error", error.message || "OTP verification failed");
+-    }
+-  });
+-
+   const todaysDateString = useMemo(() => new Date().toDateString(), []);
+   const todaysOrders = useMemo(() => {
+     if (!Array.isArray(orders)) return [];
+@@ -859,16 +832,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
+             onPress={() => setShowRequestsModal(true)}
+             styles={styles}
+           />
+-          <ActionTile
+-            icon={<Banknote size={22} color="#A8730F" />}
+-            tint={isDark ? 'rgba(234,179,8,0.18)' : '#FBEFD5'}
+-            value={String(codPayments.length)}
+-            label={t('acceptPayments')}
+-            badge={codPayments.length}
+-            badgeColor="#2F7D5B"
+-            onPress={() => setShowCODModal(true)}
+-            styles={styles}
+-          />
+         </View>
+ 
+         {/* Orders — full width: the list, not a number, is the point here. */}
+@@ -914,61 +877,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
+ 
+       </ScrollView>
+ 
+-      {/* COD Verification Modal */}
+-      <Modal visible={showCODModal} animationType="slide" presentationStyle="pageSheet" statusBarTranslucent navigationBarTranslucent>
+-        <View style={[styles.modalWrapper, { backgroundColor: colors.background }]}>
+-          <View style={[styles.modalHeader, { backgroundColor: surfaceColor, borderBottomColor: borderColor }]}>
+-            <Text style={[styles.modalTitle, { color: textColor, fontFamily: fontFamilyBold }]}>{t('codVerification')}</Text>
+-            <TouchableOpacity onPress={() => setShowCODModal(false)} style={styles.closeBtn}>
+-              <X size={24} color={textColor} />
+-            </TouchableOpacity>
+-          </View>
+-          <KeyboardAvoider>
+-          <ScrollView style={styles.modalContent} contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled">
+-            {codPayments.length === 0 ? (
+-              <View style={styles.emptyList}>
+-                <CheckCircle size={48} color="#2F7D5B" />
+-                <Text style={[styles.emptyListTitle, { color: textColor, fontFamily: fontFamilyBold }]}>{t('noPendingCod')}</Text>
+-                <Text style={[styles.emptyListSub, { color: textMuted, fontFamily }]}>{t('allVerified')}</Text>
+-              </View>
+-            ) : (
+-              codPayments.map((payment: any) => (
+-                <View key={payment.id} style={[styles.modalCard, { backgroundColor: surfaceColor, borderColor }]}>
+-                  <View style={styles.mOrderTop}>
+-                    <View style={{ flex: 1 }}>
+-                      <Text style={[styles.mOrderName, { color: textColor, fontFamily: fontFamilyBold }]}>{t('order')} #{payment.orderId}</Text>
+-                      <Text style={[styles.txDate, { color: textMuted, fontFamily }]}>{new Date(payment.createdAt).toLocaleString()}</Text>
+-                    </View>
+-                    <Text style={{ fontSize: 18, fontWeight: '700', color: colors.success, fontFamily: fontFamilyBold }}>₹{payment.amount}</Text>
+-                  </View>
+-                  
+-                  <View style={{ marginTop: 16, backgroundColor: isDark ? '#332C25' : '#F0E9DE', padding: 12, borderRadius: 8 }}>
+-                    <Text style={{ color: textMuted, fontSize: 12, marginBottom: 8, fontFamily: fontFamilyBold }}>{t('enterOtpPrompt')}</Text>
+-                    <TextInput
+-                      style={[styles.input, { backgroundColor: isDark ? '#1A1714' : '#FFFFFF', borderColor, color: textColor, borderWidth: 1, textAlign: 'center', fontSize: 24, letterSpacing: 8, fontWeight: '700', fontFamily: fontFamilyBold }]}
+-                      placeholder="000000"
+-                      keyboardType="numeric"
+-                      maxLength={6}
+-                      value={codOtp}
+-                      onChangeText={setCodOtp}
+-                    />
+-                    <TouchableOpacity 
+-                      style={[styles.primaryBtn, { marginTop: 12, backgroundColor: codOtp.length === 6 ? '#2F7D5B' : '#A99B89' }]}
+-                      disabled={codOtp.length !== 6 || verifyOtpMutation.isPending}
+-                      onPress={() => verifyOtpMutation.mutate({ paymentId: payment.id, otp: codOtp })}
+-                    >
+-                      <Text style={[styles.primaryBtnText, { fontFamily: fontFamilyBold }]}>
+-                        {verifyOtpMutation.isPending ? t('verifying') : t('verifyPayment')}
+-                      </Text>
+-                    </TouchableOpacity>
+-                  </View>
+-                </View>
+-              ))
+-            )}
+-          </ScrollView>
+-          </KeyboardAvoider>
+-        </View>
+-      </Modal>
+ 
+       {/* Service Requests Modal — accept & set pricing */}
+       <Modal visible={showRequestsModal} animationType="slide" presentationStyle="pageSheet" statusBarTranslucent navigationBarTranslucent>
+diff --git a/server/paymentRoutes.ts b/server/paymentRoutes.ts
+--- a/server/paymentRoutes.ts
++++ b/server/paymentRoutes.ts
+@@ -1,6 +1,6 @@
+ import { Router } from "express";
+ import { db } from "./db";
+-import { bills, payments, customers, chatMessages, smsQueue, notifications, familyChatMembers, milkmen, users } from "@shared/schema";
++import { bills, payments, customers, chatMessages, notifications, familyChatMembers, milkmen, users } from "@shared/schema";
+ import { eq, desc, and, isNull, inArray, or } from "drizzle-orm";
+ import Razorpay from "razorpay";
+ import crypto from "crypto";
+@@ -948,152 +948,21 @@
+ });
+ 
+ // Cash on Delivery: Create Order
+-router.post("/cod/create-order", async (req, res) => {
+-    try {
+-        const { amount, orderId, customerId, milkmanId, description, customerPhone } = req.body;
+-        const requesterId = (req as any).user?.id ?? null;
+-
+-        // Derive the authoritative customer/milkman from the bill — never trust
+-        // client-sent ids (the old `milkmanId || 1` fallback misattributed COD
+-        // payments to milkman #1).
+-        let billCustomerId: number | null = customerId ?? null;
+-        let billMilkmanId: number | null = milkmanId ?? null;
+-        if (typeof orderId === "string" && orderId.startsWith("BILL_")) {
+-            const [bill] = await db.select().from(bills).where(eq(bills.id, parseInt(orderId.replace("BILL_", "")))).limit(1);
+-            if (bill) {
+-                billCustomerId = bill.customerId ?? billCustomerId;
+-                billMilkmanId = bill.milkmanId ?? billMilkmanId;
+-            }
+-        }
+-
+-        // Reuse the OTP already outstanding for this bill rather than minting a
+-        // new one. Verification only ever checks the newest pending row, so a
+-        // second tap used to silently invalidate the code the customer was
+-        // holding — they would read out a perfectly good OTP and be told it was
+-        // wrong, with no way to recover.
+-        const [outstanding] = await db
+-            .select()
+-            .from(payments)
+-            .where(and(
+-                eq(payments.orderId, orderId),
+-                eq(payments.paymentMethod, "cod"),
+-                eq(payments.status, "pending"),
+-            ))
+-            .orderBy(desc(payments.createdAt))
+-            .limit(1);
+-
+-        const existingDetails: any = outstanding?.paymentDetails || {};
+-        const stillValid =
+-            existingDetails.codOtp &&
+-            existingDetails.expiresAt &&
+-            new Date(existingDetails.expiresAt) > new Date();
+-
+-        const otp = stillValid
+-            ? String(existingDetails.codOtp)
+-            : Math.floor(100000 + Math.random() * 900000).toString();
+-
+-        // Cash collection starting. Reported once per bill, not per retry —
+-        // a reused OTP means the customer is still on the same payment.
+-        if (!stillValid) {
+-            notifyOps("money", `Cash payment started: ${orderId} — ${rs(amount)}`);
+-        }
+-
+-        if (!stillValid) {
+-            await db.insert(payments).values({
+-                userId: requesterId,
+-                orderId,
+-                amount: String(amount ?? "0"),
+-                status: "pending",
+-                paymentMethod: "cod",
+-                customerId: billCustomerId,
+-                milkmanId: billMilkmanId,
+-                paymentDetails: {
+-                    codOtp: otp,
+-                    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+-                },
+-            });
+-        }
+-
+-        // Who is asking? This endpoint is called by the customer from Checkout
+-        // when they choose cash, and the answer decides who may see the code.
+-        const me = await callerIdentities(req);
+-        const callerIsPayer =
+-            me.customerId != null && billCustomerId != null && me.customerId === billCustomerId;
+-
+-        // Deliver the OTP by push as well, to the customer only.
+-        //
+-        // It used to go by SMS alone, through an Android gateway phone that
+-        // stopped running in June — so every code queued and none arrived, and
+-        // no COD payment could ever be completed.
+-        //
+-        // Deliberately NOT posted into the chat: the milkman can read the chat,
+-        // and an OTP the collector can see proves nothing about the customer
+-        // being present to approve the payment.
+-        const otpRecipients: (string | null | undefined)[] = [];
+-        if (billCustomerId != null) {
+-            const cust = await db.query.customers.findFirst({
+-                where: eq(customers.id, billCustomerId),
+-            });
+-            if (cust?.userId) otpRecipients.push(cust.userId);
+-        }
+-        await notifyUsers(
+-            otpRecipients,
+-            "Payment code",
+-            `Share code ${otp} with your milkman to confirm ₹${amount}.`,
+-            { type: "cod_otp" },
+-        );
+-
+-        // Tell the milkman cash is coming, so he knows to collect and can open
+-        // Accept Payments. Nothing told him at all before this — the customer
+-        // chose cash and the milkman never found out.
+-        if (billMilkmanId != null) {
+-            const mk = await db.query.milkmen.findFirst({ where: eq(milkmen.id, billMilkmanId) });
+-            const payerName = billCustomerId != null
+-                ? (await db.query.customers.findFirst({ where: eq(customers.id, billCustomerId) }))?.name
+-                : null;
+-            await notifyUsers(
+-                [mk?.userId],
+-                "Cash payment pending",
+-                `${payerName || "A customer"} will pay ₹${amount} in cash. Ask for their 6-digit code to confirm.`,
+-                { type: "cod_pending", data: { orderId: String(orderId) } },
+-            );
+-        }
+-
+-        // SMS stays queued as a second channel for whenever the gateway runs
+-        // again. It is no longer the only way the code can arrive.
+-        if (customerPhone) {
+-            await db.insert(smsQueue).values({
+-                phone: customerPhone,
+-                message: `Your Dooodhwala COD OTP is ${otp}. Please share this with your milkman to confirm payment of Rs.${amount}.`,
+-                status: "pending",
+-                attempts: 0
+-            });
+-        }
+-
+-        // Return the code to the payer, and only to the payer.
+-        //
+-        // The customer is standing in the app when they choose cash, so handing
+-        // it back in the response is the one delivery that cannot fail — no
+-        // push token, no SMS gateway, no network round trip to go wrong. If the
+-        // milkman ever calls this endpoint he gets everything except the code,
+-        // because the whole point is that he has to be told it by the customer.
+-        res.json({
+-            success: true,
+-            otpSent: true,
+-            codOTP: callerIsPayer ? otp : undefined,
+-            pushOtpSent: otpRecipients.length > 0,
+-            smsOtpSent: !!customerPhone,
+-            reused: !!stillValid,
+-            message: callerIsPayer
+-                ? "Show this code to your milkman when you pay."
+-                : "The customer has been sent their payment code.",
+-        });
+-
+-    } catch (error) {
+-        console.error("COD create order error:", error);
+-        res.status(500).json({ message: "Failed to place COD order" });
+-    }
+-});
+-
++// POST /api/payments/cod/create-order — switched off.
++//
++// Cash on delivery is not offered. The app no longer shows the choice, but
++// every copy already installed still does, and those keep running until their
++// owners update — so the refusal lives here, not only in the UI.
++//
++// /cod/pending and /cod/verify-otp stay open so anything already outstanding
++// can still be settled. To bring cash back, restore this handler from git
++// (it was removed in this commit) and put the choice back in CheckoutScreen,
++// in the same release.
++router.post("/cod/create-order", async (_req, res) => {
++    res.status(503).json({
++        success: false,
++        message: "Cash on delivery is unavailable. Please pay online instead.",
++    });
++});
+ 
+ export default router;

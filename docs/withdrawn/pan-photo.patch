@@ -1,0 +1,403 @@
+diff --git a/mobile-app/src/lib/panUpload.ts b/mobile-app/src/lib/panUpload.ts
+deleted file mode 100644
+index bdee12d..0000000
+--- a/mobile-app/src/lib/panUpload.ts
++++ /dev/null
+@@ -1,68 +0,0 @@
+-import * as ImagePicker from "expo-image-picker";
+-import { Alert } from "react-native";
+-import { API_BASE_URL, ensureApiBaseUrl } from "./queryClient";
+-import * as SecureStore from "./storage";
+-
+-/**
+- * Take or choose a photo of a PAN card and upload it.
+- *
+- * Sent as multipart to a KYC-only endpoint rather than through the chat
+- * uploader: chat attachments get a signed URL that never expires, which is
+- * fine for a photo of a milk crate and wrong for someone's PAN card. The
+- * server stores only the path and mints a short-lived link when it is actually
+- * needed.
+- */
+-export async function pickAndUploadPan(source: "camera" | "library"): Promise<string | null> {
+-    try {
+-        const perm = source === "camera"
+-            ? await ImagePicker.requestCameraPermissionsAsync()
+-            : await ImagePicker.requestMediaLibraryPermissionsAsync();
+-
+-        if (!perm.granted) {
+-            Alert.alert(
+-                "Permission needed",
+-                source === "camera"
+-                    ? "Allow camera access to photograph your PAN card."
+-                    : "Allow photo access to choose your PAN card.",
+-            );
+-            return null;
+-        }
+-
+-        const result = source === "camera"
+-            ? await ImagePicker.launchCameraAsync({ quality: 0.7 })
+-            : await ImagePicker.launchImageLibraryAsync({
+-                quality: 0.7,
+-                mediaTypes: ImagePicker.MediaTypeOptions.Images,
+-            });
+-
+-        if (result.canceled || !result.assets?.[0]) return null;
+-        const asset = result.assets[0];
+-
+-        await ensureApiBaseUrl();
+-        const token = await SecureStore.getItemAsync("token");
+-
+-        const form = new FormData();
+-        form.append("file", {
+-            uri: asset.uri,
+-            name: asset.fileName || "pan.jpg",
+-            type: asset.mimeType || "image/jpeg",
+-        } as any);
+-
+-        const res = await fetch(`${API_BASE_URL}/api/milkmen/pan-image`, {
+-            method: "POST",
+-            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
+-            body: form,
+-        });
+-
+-        const body = await res.json().catch(() => ({}));
+-        if (!res.ok) throw new Error(body?.message || "Upload failed");
+-
+-        // The storage path comes back so a milkman who has no profile yet can
+-        // carry it into the profile he is about to create.
+-        return body?.path ?? null;
+-    } catch (e: any) {
+-        console.error("PAN upload failed:", e);
+-        Alert.alert("Could not upload", e?.message || "Please try again.");
+-        return null;
+-    }
+-}
+diff --git a/mobile-app/src/lib/translations.ts b/mobile-app/src/lib/translations.ts
+index daf9c52..ca46394 100644
+--- a/mobile-app/src/lib/translations.ts
++++ b/mobile-app/src/lib/translations.ts
+@@ -209,13 +209,8 @@ export const translations: Record<Language, any> = {
+     addDairyman: "Add dairyman",
+     joinHousehold: "Join household",
+     panNumber: "PAN number",
+-    panPhoto: "PAN card photo",
+     required: "Required",
+     gallery: "Gallery",
+-    panPhotoTapToAdd: "Tap to take or choose a photo",
+-    panPhotoUploaded: "Uploaded",
+-    panPhotoRequired: "Please add a photo of your PAN card.",
+-    panPhotoHow: "Take a photo of your PAN card, or choose one from your gallery.",
+     bankAndPanRequired: "Bank account, IFSC and PAN are needed before you can start selling.",
+     panInvalid: "That PAN doesn't look right. It should be 10 characters, like ABCDE1234F.",
+     ifscInvalid: "That IFSC doesn't look right. It should be 11 characters, like HDFC0001234.",
+@@ -675,13 +670,8 @@ export const translations: Record<Language, any> = {
+     addDairyman: "दूधवाला जोड़ें",
+     joinHousehold: "परिवार में शामिल हों",
+     panNumber: "पैन नंबर",
+-    panPhoto: "पैन कार्ड की फ़ोटो",
+     required: "आवश्यक",
+     gallery: "गैलरी",
+-    panPhotoTapToAdd: "फ़ोटो लेने या चुनने के लिए टैप करें",
+-    panPhotoUploaded: "अपलोड हो गई",
+-    panPhotoRequired: "कृपया अपने पैन कार्ड की फ़ोटो जोड़ें।",
+-    panPhotoHow: "अपने पैन कार्ड की फ़ोटो लें, या गैलरी से चुनें।",
+     bankAndPanRequired: "बेचना शुरू करने से पहले बैंक खाता, IFSC और पैन ज़रूरी हैं।",
+     panInvalid: "यह पैन सही नहीं लगता। यह 10 अक्षरों का होना चाहिए, जैसे ABCDE1234F।",
+     ifscInvalid: "यह IFSC सही नहीं लगता। यह 11 अक्षरों का होना चाहिए, जैसे HDFC0001234।",
+@@ -1142,13 +1132,8 @@ export const translations: Record<Language, any> = {
+     addDairyman: "दूधवाला जोडा",
+     joinHousehold: "कुटुंबात सामील व्हा",
+     panNumber: "पॅन क्रमांक",
+-    panPhoto: "पॅन कार्डचा फोटो",
+     required: "आवश्यक",
+     gallery: "गॅलरी",
+-    panPhotoTapToAdd: "फोटो काढण्यासाठी किंवा निवडण्यासाठी टॅप करा",
+-    panPhotoUploaded: "अपलोड झाला",
+-    panPhotoRequired: "कृपया तुमच्या पॅन कार्डचा फोटो जोडा.",
+-    panPhotoHow: "तुमच्या पॅन कार्डचा फोटो काढा, किंवा गॅलरीमधून निवडा.",
+     bankAndPanRequired: "विक्री सुरू करण्यापूर्वी बँक खाते, IFSC आणि पॅन आवश्यक आहेत.",
+     panInvalid: "हा पॅन बरोबर वाटत नाही. तो 10 अक्षरांचा हवा, उदा. ABCDE1234F.",
+     ifscInvalid: "हा IFSC बरोबर वाटत नाही. तो 11 अक्षरांचा हवा, उदा. HDFC0001234.",
+diff --git a/mobile-app/src/screens/MilkmanProfileSetupScreen.tsx b/mobile-app/src/screens/MilkmanProfileSetupScreen.tsx
+index b0ed688..561602c 100644
+--- a/mobile-app/src/screens/MilkmanProfileSetupScreen.tsx
++++ b/mobile-app/src/screens/MilkmanProfileSetupScreen.tsx
+@@ -10,8 +10,7 @@ import { useAuth } from '../hooks/useAuth';
+ import { apiRequest } from '../lib/queryClient';
+ import { useQueryClient } from '@tanstack/react-query';
+ import * as Location from 'expo-location';
+-import { MapPin, Truck, Clock, CreditCard, Plus, X, Camera, Check } from 'lucide-react-native';
+-import { pickAndUploadPan } from '../lib/panUpload';
++import { MapPin, Truck, Clock, CreditCard, Plus, X } from 'lucide-react-native';
+ import { useTranslation } from '../contexts/LanguageContext';
+ import SelectField from '../components/SelectField';
+ import { INDIA_STATES } from '../lib/indiaStates';
+@@ -27,10 +26,6 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
+   const [locationAutoCapture, setLocationAutoCapture] = useState<'idle' | 'capturing' | 'captured' | 'failed'>('idle');
+   const [focusedField, setFocusedField] = useState('');
+   const [submitAttempted, setSubmitAttempted] = useState(false);
+-  // Whether a PAN photo has been uploaded in this session or already exists.
+-  const [panPath, setPanPath] = useState<string | null>(null);
+-  const panUploaded = !!panPath;
+-  const [panUploading, setPanUploading] = useState(false);
+   const isMounted = useRef(true);
+ 
+   const [formData, setFormData] = useState({
+@@ -120,19 +115,18 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
+       return;
+     }
+ 
+-    // Bank details and PAN are how a milkman gets paid and who we are paying.
+-    // Collected before he is listed rather than chased afterwards, when he has
+-    // customers waiting and no way to receive their money.
++    // Bank details and the PAN number are how a milkman gets paid and who we
++    // are paying. Collected before he is listed rather than chased afterwards,
++    // when he has customers waiting and no way to receive their money.
++    //
++    // The number only — we deliberately do not take a photo of the card. The
++    // number is enough to pay someone; an image of a government ID is a
++    // liability to hold and one more thing to ask of a milkman at signup.
+     if (!formData.bankAccountNumber || !formData.bankIfscCode || !formData.panNumber) {
+       Alert.alert(t('requiredFields'), t('bankAndPanRequired'));
+       return;
+     }
+ 
+-    if (!panUploaded) {
+-      Alert.alert(t('requiredFields'), t('panPhotoRequired'));
+-      return;
+-    }
+-
+     // Ten characters, five letters, four digits, one letter. Catching a typo
+     // here is far cheaper than a failed payout weeks later.
+     if (!/^[A-Z]{5}[0-9]{4}[A-Z]$/.test(formData.panNumber.trim().toUpperCase())) {
+@@ -183,9 +177,6 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
+         bankName: formData.bankName || undefined,
+         upiId: formData.upiId || undefined,
+         panNumber: formData.panNumber.trim().toUpperCase(),
+-        // A new milkman has no profile when he uploads, so the photo's storage
+-        // path rides along here and is attached as the profile is created.
+-        panImagePath: panPath || undefined,
+         pricePerLiter: basePricePerLiter,
+         deliveryTimeStart: activeSlots[0].startTime,
+         deliveryTimeEnd: activeSlots[0].endTime,
+@@ -207,7 +198,7 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
+ 
+   const update = (key: string, val: string) => setFormData({ ...formData, [key]: val });
+   const isValid = formData.contactName && formData.businessName && formData.address && formData.city
+-    && formData.bankAccountNumber && formData.bankIfscCode && formData.panNumber && panUploaded;
++    && formData.bankAccountNumber && formData.bankIfscCode && formData.panNumber;
+ 
+   const errorColor = '#A8382F';
+   const errorBorder = '#C0453B';
+@@ -503,48 +494,6 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
+             <View style={styles.fieldGroup}>
+               {renderInput('panNumber', t('panNumber'), { autoCapitalize: 'characters', maxLength: 10 })}
+             </View>
+-            <TouchableOpacity
+-              style={[styles.panUpload, panUploaded && styles.panUploadDone]}
+-              onPress={() => {
+-                Alert.alert(t('panPhoto'), t('panPhotoHow'), [
+-                  { text: t('camera'), onPress: async () => {
+-                      setPanUploading(true);
+-                      const path = await pickAndUploadPan('camera');
+-                      setPanUploading(false);
+-                      if (path) setPanPath(path);
+-                    } },
+-                  { text: t('gallery'), onPress: async () => {
+-                      setPanUploading(true);
+-                      const path = await pickAndUploadPan('library');
+-                      setPanUploading(false);
+-                      if (path) setPanPath(path);
+-                    } },
+-                  { text: t('cancel'), style: 'cancel' },
+-                ]);
+-              }}
+-              disabled={panUploading}
+-              activeOpacity={0.75}
+-            >
+-              {panUploading ? (
+-                <ActivityIndicator size="small" color={colors.primary} />
+-              ) : (
+-                <>
+-                  <Camera size={18} color={panUploaded ? '#2F6B45' : colors.primary} />
+-                  <View style={{ flex: 1 }}>
+-                    <Text style={[styles.panUploadTitle, { color: colors.foreground }]}>
+-                      {t('panPhoto')}
+-                    </Text>
+-                    <Text style={[styles.panUploadSub, { color: colors.mutedForeground }]}>
+-                      {panUploaded ? t('panPhotoUploaded') : t('panPhotoTapToAdd')}
+-                    </Text>
+-                  </View>
+-                  {panUploaded
+-                    ? <Check size={18} color="#2F6B45" />
+-                    : <Text style={styles.panRequiredTag}>{t('required')}</Text>}
+-                </>
+-              )}
+-            </TouchableOpacity>
+-
+             <Text style={styles.verifyNote}>{t('verificationNote')}</Text>
+           </View>
+ 
+@@ -611,18 +560,6 @@ const createStyles = (colors: any, isDark: boolean, fontFamily: string, fontFami
+     marginBottom: 16, paddingBottom: 12,
+     borderBottomWidth: 1, borderBottomColor: colors.border,
+   },
+-  panUpload: {
+-    flexDirection: 'row', alignItems: 'center', gap: 10,
+-    borderWidth: 1, borderStyle: 'dashed', borderColor: colors.border,
+-    borderRadius: 12, padding: 14, marginTop: 4,
+-  },
+-  panUploadDone: { borderStyle: 'solid', borderColor: '#2F6B45' },
+-  panUploadTitle: { fontSize: 14, fontFamily: fontFamilyBold },
+-  panUploadSub: { fontSize: 12, fontFamily, marginTop: 1 },
+-  panRequiredTag: {
+-    fontSize: 11, color: '#A8322D', fontFamily: fontFamilyBold,
+-    backgroundColor: 'rgba(168,50,45,0.1)', paddingHorizontal: 7, paddingVertical: 3, borderRadius: 5,
+-  },
+   verifyNote: {
+     fontSize: 12, color: colors.mutedForeground, fontFamily,
+     marginTop: 4, lineHeight: 17,
+diff --git a/server/milkmanRoutes.ts b/server/milkmanRoutes.ts
+index bcae11f..7a6d207 100644
+--- a/server/milkmanRoutes.ts
++++ b/server/milkmanRoutes.ts
+@@ -5,8 +5,6 @@ import { eq, asc, and, inArray } from "drizzle-orm";
+ import jwt from "jsonwebtoken";
+ import { type AuthRequest } from "./middleware/auth";
+ import { vendorCommissionPercent } from "./services/platformFees";
+-import multer from "multer";
+-import { getStorage } from "firebase-admin/storage";
+ import "./services/fcmService"; // initialises firebase-admin, which Storage needs
+ import { callerIdentities } from "./services/access";
+ 
+@@ -98,100 +96,10 @@ async function currentMilkman(req: AuthRequest) {
+     return milkman ?? null;
+ }
+ 
+-// ── PAN card image ───────────────────────────────────────────────────────────
+-//
+-// An identity document is not chat media. Chat attachments are written to a
+-// public path with a signed URL that never expires, which is right for a photo
+-// of a milk crate and wrong for a PAN card. These go to a separate prefix, only
+-// the storage path is recorded, and a link is minted on demand — short-lived,
+-// and only for the milkman himself or an admin.
+-import { STORAGE_BUCKET as KYC_BUCKET } from "./services/firebaseStorage";
+-const kycUpload = multer({
+-    storage: multer.memoryStorage(),
+-    limits: { fileSize: 8 * 1024 * 1024 },
+-    fileFilter: (_req, file, cb) => {
+-        // Photographs only. A PDF or a document here is either a mistake or
+-        // someone probing what the endpoint will accept.
+-        cb(null, /^image\/(jpe?g|png|heic|heif|webp)$/i.test(file.mimetype));
+-    },
+-});
+-
+-// POST /api/milkmen/pan-image
+-//
+-// Keyed to the user, not the milkman row.
+-//
+-// A new milkman has no milkmen row until he taps Complete Setup — but the form
+-// will not submit without the photo, and this endpoint used to require the row.
+-// That was a deadlock: nobody could sign up. The file is stored under the
+-// user's own prefix, which exists the moment he logs in, and the path travels
+-// back to the client so it can be saved with the profile.
+-router.post("/pan-image", kycUpload.single("file"), async (req: AuthRequest, res) => {
+-    try {
+-        if (!req.file) return res.status(400).json({ message: "Attach a photo of your PAN card" });
+-
+-        const userId = req.user!.id;
+-        const ext = (req.file.mimetype.split("/")[1] || "jpg").replace("jpeg", "jpg");
+-        const path = `kyc/milkmen/user-${userId}/pan-${Date.now()}.${ext}`;
+-
+-        await getStorage().bucket(KYC_BUCKET).file(path).save(req.file.buffer, {
+-            contentType: req.file.mimetype,
+-            resumable: false,
+-            metadata: { contentType: req.file.mimetype, cacheControl: "private, max-age=0" },
+-        });
+-
+-        // If he already has a profile, record it now. If he does not, the path
+-        // goes back with the response and is saved when the profile is created.
+-        const milkman = await currentMilkman(req);
+-        if (milkman) {
+-            await db.update(milkmen)
+-                .set({ panImageUrl: path, verificationStatus: "pending", updatedAt: new Date() })
+-                .where(eq(milkmen.id, milkman.id));
+-        }
+-
+-        res.json({ success: true, uploaded: true, path });
+-    } catch (error) {
+-        console.error("PAN upload error:", error);
+-        res.status(500).json({ message: "Could not upload the photo. Please try again." });
+-    }
+-});
+-
+-/**
+- * A PAN path is only acceptable if it sits under this user's own prefix.
+- * Without the check, a client could name someone else's file and attach it to
+- * their profile.
+- */
+-function ownsPanPath(userId: string, path: unknown): path is string {
+-    return typeof path === "string" && path.startsWith(`kyc/milkmen/user-${userId}/`);
+-}
+-
+-// GET /api/milkmen/pan-image — a link that works for fifteen minutes.
+-router.get("/pan-image", async (req: AuthRequest, res) => {
+-    try {
+-        const me = await callerIdentities(req);
+-        const requested = req.query.milkmanId ? parseInt(req.query.milkmanId as string) : null;
+-
+-        // A milkman may see his own. An admin may see anyone's, because someone
+-        // has to check them. Nobody else, ever.
+-        const targetId = me.isAdmin && requested ? requested : me.milkmanId;
+-        if (targetId == null) return res.status(403).json({ message: "Not authorized" });
+-        if (!me.isAdmin && requested != null && requested !== me.milkmanId) {
+-            return res.status(403).json({ message: "Not authorized" });
+-        }
+-
+-        const [milkman] = await db.select().from(milkmen).where(eq(milkmen.id, targetId)).limit(1);
+-        if (!milkman?.panImageUrl) return res.status(404).json({ message: "No PAN photo on file" });
+-
+-        const [url] = await getStorage()
+-            .bucket(KYC_BUCKET)
+-            .file(milkman.panImageUrl)
+-            .getSignedUrl({ action: "read", expires: Date.now() + 15 * 60 * 1000 });
+-
+-        res.json({ url, expiresInMinutes: 15 });
+-    } catch (error) {
+-        console.error("PAN fetch error:", error);
+-        res.status(500).json({ message: "Could not open the photo" });
+-    }
+-});
++// PAN card photos are no longer collected. The number alone identifies who
++// we pay, and an image of a government ID is a liability to hold. The
++// pan_image_url column stays so photos taken before this change are still
++// accounted for; nothing writes to it now.
+ 
+ // GET /api/milkmen/households — the milkman's customers as doors, not people.
+ //
+@@ -547,7 +455,6 @@ router.post("/", async (req: AuthRequest, res) => {
+             bankName,
+             upiId,
+             panNumber,
+-            panImagePath,
+         } = req.body;
+ 
+         // Check if milkman profile already exists
+@@ -579,9 +486,6 @@ router.post("/", async (req: AuthRequest, res) => {
+                     ...(bankName !== undefined ? { bankName } : {}),
+                     ...(upiId !== undefined ? { upiId } : {}),
+                     ...(panNumber !== undefined ? { panNumber } : {}),
+-                    ...(ownsPanPath(userId, panImagePath)
+-                        ? { panImageUrl: panImagePath, verificationStatus: "pending" }
+-                        : {}),
+                     updatedAt: new Date(),
+                 })
+                 .where(eq(milkmen.id, existingMilkman.id))
+@@ -628,7 +532,6 @@ router.post("/", async (req: AuthRequest, res) => {
+                 bankName,
+                 upiId,
+                 panNumber,
+-                ...(ownsPanPath(userId, panImagePath) ? { panImageUrl: panImagePath } : {}),
+                 deliverySlots: deliverySlots || [
+                     { id: 1, name: "Morning", startTime: "06:00", endTime: "09:00", isActive: true },
+                     { id: 2, name: "Evening", startTime: "17:00", endTime: "20:00", isActive: true }

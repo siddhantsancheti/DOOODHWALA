@@ -99,6 +99,14 @@ export function useAuth() {
                 if (tokenToSet) {
                     await SecureStore.setItemAsync('token', tokenToSet);
                     await SecureStore.setItemAsync('accessToken', tokenToSet);
+                    // Stamped for the same reason as the Firebase path below:
+                    // the first /api/auth/user after a brand-new sign-up can
+                    // lose a race with the row being created and come back 401.
+                    // Without this the handler above treats a seconds-old token
+                    // as stale, clears it, and the navigator bounces back to
+                    // Login, which logs in again. This is the ordinary login
+                    // path now, so the stamp has to be here.
+                    tokenIssuedAt = Date.now();
                     setHasToken(true);
                     queryClient.invalidateQueries({ queryKey: ["/api/auth/user"] });
                 }

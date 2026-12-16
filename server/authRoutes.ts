@@ -113,10 +113,37 @@ router.post("/firebase-login", async (req, res) => {
     }
 });
 
-// Strict rate limit for OTP endpoints — 5 requests per 10 minutes per IP
+// Rate limits for requesting an OTP.
+//
+// These matter more than they used to. Firebase Phone Auth used to send the
+// SMS, and Google absorbed the abuse — reCAPTCHA, device attestation, their
+// own quotas. The SMS now leaves a phone on a desk with one SIM in it, and an
+// Indian SIM is cut off by the carrier after a few hundred messages in a day.
+// Someone hammering this endpoint does not run up a bill, they silence the
+// login screen for every real user until the next day.
+//
+// Keyed by phone, like the verify limiter below, because that is the thing
+// being abused. An IP key alone fails twice over here: most Indian mobile
+// traffic arrives through carrier-grade NAT, so one key is shared by thousands
+// of strangers, while an attacker simply changes address and starts again.
 const otpRateLimiter = rateLimit({
     windowMs: 10 * 60 * 1000,
     max: 5,
+    keyGenerator: (req) => String(req.body?.phone || ipKeyGenerator(req.ip ?? "")),
+    message: { message: "Too many OTP requests. Please try again after 10 minutes." },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
+
+// Second layer, per IP: the phone limit above stops one number being spammed,
+// but not one host walking through a list of numbers, which is what actually
+// empties the SIM's daily allowance. Set well above the per-phone limit so a
+// shared carrier NAT does not trip it — it is here to stop a script, not to
+// police a household.
+const otpIpLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 30,
+    keyGenerator: (req) => ipKeyGenerator(req.ip ?? ""),
     message: { message: "Too many OTP requests. Please try again after 10 minutes." },
     standardHeaders: true,
     legacyHeaders: false,
@@ -144,7 +171,7 @@ const verifyOtpLimiter = rateLimit({
 });
 
 // POST /api/auth/send-otp
-router.post("/send-otp", otpRateLimiter, async (req, res) => {
+router.post("/send-otp", otpIpLimiter, otpRateLimiter, async (req, res) => {
     try {
         const { phone } = req.body;
         if (!phone) {

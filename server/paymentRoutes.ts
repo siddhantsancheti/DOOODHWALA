@@ -1,9 +1,8 @@
 import { Router } from "express";
 import { db } from "./db";
-import { bills, payments, customers, chatMessages, smsQueue, notifications, familyChatMembers, milkmen, users } from "@shared/schema";
+import { bills, payments, customers, chatMessages, notifications, familyChatMembers, milkmen, users } from "@shared/schema";
 import { eq, desc, and, isNull, inArray, or } from "drizzle-orm";
 import Razorpay from "razorpay";
-import Stripe from "stripe";
 import crypto from "crypto";
 import { BillingService } from "./services/billingService";
 import { type AuthRequest } from "./middleware/auth";
@@ -14,8 +13,24 @@ import { sendPushNotification } from "./services/fcmService";
 import { notifyUsers } from "./services/notify";
 import { renderInvoiceHtml, renderOrderHistoryHtml } from "./services/invoiceHtml";
 import { notifyOps, rs } from "./services/ops";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
 
 const router = Router();
+
+/**
+ * A COD OTP is six digits, and it is checked against the stored value with no
+ * attempt counter of its own - so without a limit the whole space is walkable
+ * from one phone. Keyed on the bill, because that is what an attacker targets;
+ * the IP is only the fallback for a request that names no bill.
+ */
+const codOtpLimiter = rateLimit({
+    windowMs: 10 * 60 * 1000,
+    max: 5,
+    keyGenerator: (req) => String(req.body?.orderId || ipKeyGenerator(req.ip ?? "")),
+    message: { success: false, message: "Too many attempts. Please try again after 10 minutes." },
+    standardHeaders: true,
+    legacyHeaders: false,
+});
 
 /**
  * Compare two hex signatures without leaking where they first differ.
@@ -113,13 +128,6 @@ if (process.env.RAZORPAY_KEY_ID && process.env.RAZORPAY_KEY_SECRET) {
     });
 } else {
     console.warn("Razorpay keys missing — payment endpoints will return 503.");
-}
-
-let stripe: Stripe | null = null;
-if (process.env.STRIPE_SECRET_KEY) {
-    stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
-} else {
-    console.warn("Stripe key missing — Stripe endpoints will return 503.");
 }
 
 // Helper to calculate total from chat messages (reusing logic)
@@ -307,7 +315,7 @@ router.get("/cod/pending", async (req: AuthRequest, res) => {
 });
 
 // POST /api/payments/cod/verify-otp
-router.post("/cod/verify-otp", async (req, res) => {
+router.post("/cod/verify-otp", codOtpLimiter, async (req, res) => {
     try {
         const { otp, orderId } = req.body; // orderId is BILL_XX
         const user = (req as any).user;
@@ -627,31 +635,72 @@ router.post("/razorpay/create-order", async (req, res) => {
             return res.status(503).json({ message: "Razorpay is not configured. Contact support." });
         }
 
-        const { amount, orderId, description } = req.body;
-        const payerUserId = (req as any).user?.id ?? "";
-
-        // Amount should be in paise. The internalOrderId + payerUserId are carried
-        // in notes so the webhook fallback can settle the bill even if the client
-        // never returns to call /verify (app closed / network drop after payment).
-        const options = {
-            amount: Math.round(amount * 100),
-            currency: "INR",
-            receipt: orderId?.toString() || `receipt_${Date.now()}`,
-            notes: {
-                description: description || "Dooodhwala Payment",
-                internalOrderId: orderId?.toString() || "",
-                payerUserId: String(payerUserId),
-            }
-        };
-
-        if (!razorpay) {
-            return res.status(503).json({ message: "Payment gateway not configured" });
+        const payerUserId = (req as any).user?.id;
+        if (!payerUserId) {
+            return res.status(401).json({ message: "Unauthorized" });
         }
-        const order = await razorpay.orders.create(options);
+
+        // The amount comes from the bill, never from the request. /verify marks
+        // a bill paid for bill.totalAmount, so a client that could name its own
+        // figure would open a one-rupee order against a fifteen-hundred-rupee
+        // bill, pay it, and leave the database saying settled in full.
+        const internalOrderId = String(req.body?.orderId ?? "");
+        const billId = internalOrderId.startsWith("BILL_") ? Number(internalOrderId.slice(5)) : NaN;
+        if (!Number.isInteger(billId) || billId <= 0) {
+            return res.status(400).json({ message: "A bill is needed to start a payment." });
+        }
+
+        const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1);
+        if (!bill) {
+            return res.status(404).json({ message: "Bill not found." });
+        }
+        if (bill.status === "paid") {
+            return res.status(409).json({ message: "This bill is already paid." });
+        }
+
+        // Only a party to the bill may open a payment against it.
+        const parties = await partyUserIds({ customerId: bill.customerId, milkmanId: bill.milkmanId, familyChatId: bill.familyChatId });
+        if (parties.length && !parties.includes(payerUserId)) {
+            return res.status(403).json({ message: "Not authorized for this bill." });
+        }
+
+        const amountPaise = Math.round(Number(bill.totalAmount) * 100);
+        if (!Number.isFinite(amountPaise) || amountPaise < 100) {
+            return res.status(400).json({ message: "This bill is too small to pay online." });
+        }
+
+        // internalOrderId + payerUserId ride along in notes so the webhook can
+        // settle the bill even if the client never returns to call /verify
+        // (app closed, or the network dropped after payment).
+        const order = await razorpay.orders.create({
+            amount: amountPaise,
+            currency: "INR",
+            receipt: internalOrderId,
+            notes: {
+                description: String(req.body?.description || "Dooodhwala Payment"),
+                internalOrderId,
+                payerUserId: String(payerUserId),
+            },
+        });
+
+        // Record the order before a rupee moves, so /verify and the webhook can
+        // both tell which bill this razorpay_order_id belongs to without asking
+        // the client. A signature proves a payment happened; it says nothing
+        // about what it was for.
+        await db.insert(payments).values({
+            orderId: internalOrderId,
+            userId: payerUserId,
+            amount: bill.totalAmount,
+            status: "pending",
+            paymentMethod: "razorpay",
+            razorpayOrderId: order.id,
+            paymentDetails: { openedAt: new Date().toISOString() },
+        });
 
         res.json({
             success: true,
             razorpayOrderId: order.id,
+            amount: amountPaise,
             key: process.env.RAZORPAY_KEY_ID
         });
 
@@ -693,12 +742,34 @@ router.post("/razorpay/verify", async (req, res) => {
             const user = (req as any).user;
             const userId = user?.id ?? null;
 
-            // Link to bill and get authoritative amount from DB (never trust client-sent amount)
-            const internalOrderId = req.body.orderId;
-            let verifiedAmount = "0.00";
+            // Which bill this settles is decided by the order we opened, not by
+            // the request. The signature only proves that *a* payment was made:
+            // a caller who names the bill could pay a ten-rupee order and then
+            // point the result at a fifteen-hundred-rupee one.
+            const [opened] = await db
+                .select()
+                .from(payments)
+                .where(and(
+                    eq(payments.razorpayOrderId, razorpay_order_id),
+                    eq(payments.paymentMethod, "razorpay"),
+                ))
+                .orderBy(desc(payments.createdAt))
+                .limit(1);
 
-            if (internalOrderId && internalOrderId.startsWith('BILL_')) {
-                const billId = parseInt(internalOrderId.replace('BILL_', ''));
+            let internalOrderId: string | undefined = opened?.orderId;
+            if (!internalOrderId && razorpay) {
+                // Orders opened before that record existed: ask Razorpay, which
+                // holds the notes set at creation.
+                try {
+                    const ord: any = await razorpay.orders.fetch(razorpay_order_id);
+                    internalOrderId = ord?.notes?.internalOrderId || ord?.receipt;
+                } catch { /* best effort */ }
+            }
+
+            let verifiedAmount = opened?.amount ?? "0.00";
+            const billId = internalOrderId?.startsWith("BILL_") ? Number(internalOrderId.slice(5)) : NaN;
+
+            if (Number.isInteger(billId) && billId > 0) {
                 const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1);
                 if (bill) {
                     // Authorization: only a party to the bill (the customer, a
@@ -708,26 +779,41 @@ router.post("/razorpay/verify", async (req, res) => {
                         return res.status(403).json({ success: false, message: "Not authorized for this bill." });
                     }
                     verifiedAmount = bill.totalAmount;
-                    await db.update(bills)
-                        .set({ status: "paid", paidAt: new Date(), paidBy: userId })
-                        .where(eq(bills.id, billId));
-                    // Real-time: tell the milkman + customer the bill is paid.
-                    await notifyBillPaid(bill, userId);
+                    if (bill.status !== "paid") {
+                        await db.update(bills)
+                            .set({ status: "paid", paidAt: new Date(), paidBy: userId })
+                            .where(eq(bills.id, billId));
+                        // Real-time: tell the milkman + customer the bill is paid.
+                        await notifyBillPaid(bill, userId);
+                    }
                 }
             }
 
-            // Record payment
-            await db.insert(payments).values({
-                userId,
-                orderId: razorpay_order_id,
-                amount: verifiedAmount,
-                status: "completed",
-                paymentMethod: "razorpay",
-                razorpayOrderId: razorpay_order_id,
-                razorpayPaymentId: razorpay_payment_id,
-                razorpaySignature: razorpay_signature,
-                paymentDetails: { verified: true, timestamp: new Date() }
-            });
+            // Close out the row opened at create-order time; only insert a new
+            // one for an order that predates that record.
+            if (opened) {
+                await db.update(payments)
+                    .set({
+                        status: "completed",
+                        amount: verifiedAmount,
+                        razorpayPaymentId: razorpay_payment_id,
+                        razorpaySignature: razorpay_signature,
+                        paymentDetails: { verified: true, timestamp: new Date() },
+                    })
+                    .where(eq(payments.id, opened.id));
+            } else {
+                await db.insert(payments).values({
+                    userId,
+                    orderId: internalOrderId || razorpay_order_id,
+                    amount: verifiedAmount,
+                    status: "completed",
+                    paymentMethod: "razorpay",
+                    razorpayOrderId: razorpay_order_id,
+                    razorpayPaymentId: razorpay_payment_id,
+                    razorpaySignature: razorpay_signature,
+                    paymentDetails: { verified: true, timestamp: new Date() }
+                });
+            }
 
             console.log(`[Payment] Razorpay verified: ${razorpay_payment_id}, amount: ₹${verifiedAmount}`);
             res.json({ success: true, message: "Payment verified successfully" });
@@ -745,15 +831,35 @@ router.post("/razorpay/verify", async (req, res) => {
 // Razorpay Webhook
 // Fallback settlement: mark a bill paid from a verified Razorpay event, even if
 // the client never returned to call /verify. Idempotent on razorpayPaymentId.
-async function settleBillFromRazorpay(internalOrderId: string | undefined, razorpayOrderId: string, razorpayPaymentId: string, payerUserId: string | null, paidAmount: string) {
-    if (!internalOrderId || !internalOrderId.startsWith("BILL_")) return;
+async function settleBillFromRazorpay(internalOrderId: string | undefined, razorpayOrderId: string, razorpayPaymentId: string, payerUserId: string | null, paidAmount: string | null) {
     // Idempotency: bail if this payment is already recorded (client /verify ran).
     const existing = await db.select().from(payments).where(eq(payments.razorpayPaymentId, razorpayPaymentId)).limit(1);
     if (existing.length > 0) return;
 
-    const billId = parseInt(internalOrderId.replace("BILL_", ""));
+    // The row opened at create-order time is the authority on which bill this
+    // order was for; the event's own notes are only a fallback for orders that
+    // predate that record.
+    const [opened] = await db.select().from(payments)
+        .where(and(eq(payments.razorpayOrderId, razorpayOrderId), eq(payments.paymentMethod, "razorpay")))
+        .orderBy(desc(payments.createdAt))
+        .limit(1);
+
+    const billRef = opened?.orderId || internalOrderId;
+    if (!billRef || !billRef.startsWith("BILL_")) return;
+    const billId = Number(billRef.slice(5));
+    if (!Number.isInteger(billId) || billId <= 0) return;
+
     const [bill] = await db.select().from(bills).where(eq(bills.id, billId)).limit(1);
     if (!bill) return;
+
+    // Never write "paid" for less than the bill is worth. The order is created
+    // from bill.totalAmount, so a short capture means something upstream is
+    // wrong, and settling anyway would lose the difference with no trace.
+    if (paidAmount !== null && Math.round(Number(paidAmount) * 100) < Math.round(Number(bill.totalAmount) * 100)) {
+        console.error(`[Webhook] Short payment on bill ${billId}: captured ${rs(paidAmount)} against ${rs(bill.totalAmount)} - left unpaid`);
+        notifyOps("money", `Short payment on bill #${billId}: ${rs(paidAmount)} captured against ${rs(bill.totalAmount)}. Bill left unpaid.`);
+        return;
+    }
 
     const settledAmount = bill.totalAmount || paidAmount || "0.00";
     if (bill.status !== "paid") {
@@ -761,16 +867,36 @@ async function settleBillFromRazorpay(internalOrderId: string | undefined, razor
             .set({ status: "paid", paidAt: new Date(), paidBy: bill.paidBy ?? payerUserId })
             .where(eq(bills.id, billId));
     }
-    await db.insert(payments).values({
-        userId: payerUserId || bill.paidBy || null as any,
-        orderId: razorpayOrderId,
-        amount: settledAmount,
-        status: "completed",
-        paymentMethod: "razorpay",
-        razorpayOrderId,
-        razorpayPaymentId,
-        paymentDetails: { via: "webhook", verified: true, timestamp: new Date() },
-    });
+    if (opened) {
+        await db.update(payments)
+            .set({
+                status: "completed",
+                amount: settledAmount,
+                razorpayPaymentId,
+                paymentDetails: { via: "webhook", verified: true, timestamp: new Date() },
+            })
+            .where(eq(payments.id, opened.id));
+    } else {
+        // payments.user_id is NOT NULL, so inserting without a payer throws -
+        // Razorpay then retries the event forever and every retry throws again.
+        // Record what we can and shout instead of looping.
+        const attributedTo = payerUserId || bill.paidBy;
+        if (!attributedTo) {
+            console.error(`[Webhook] Bill ${billId} settled but payment ${razorpayPaymentId} has no payer to attribute it to`);
+            notifyOps("money", `Bill #${billId} marked paid from a webhook with no payer recorded - payment ${razorpayPaymentId} is unrecorded.`);
+        } else {
+            await db.insert(payments).values({
+                userId: attributedTo,
+                orderId: billRef,
+                amount: settledAmount,
+                status: "completed",
+                paymentMethod: "razorpay",
+                razorpayOrderId,
+                razorpayPaymentId,
+                paymentDetails: { via: "webhook", verified: true, timestamp: new Date() },
+            });
+        }
+    }
     await notifyBillPaid({ ...bill, status: "paid" }, bill.paidBy ?? payerUserId);
     console.log(`[Webhook] Settled bill ${billId} from Razorpay payment ${razorpayPaymentId}`);
 }
@@ -801,7 +927,7 @@ router.post("/razorpay/webhook", async (req, res) => {
             let internalOrderId: string | undefined = notes.internalOrderId || orderEntity?.receipt;
             const razorpayOrderId: string = orderEntity?.id || paymentEntity?.order_id;
             const razorpayPaymentId: string = paymentEntity?.id || `webhook_${razorpayOrderId}`;
-            const paidAmount = paymentEntity?.amount ? (paymentEntity.amount / 100).toFixed(2) : "0.00";
+            const paidAmount = paymentEntity?.amount ? (paymentEntity.amount / 100).toFixed(2) : null;
 
             if (!internalOrderId && razorpayOrderId && razorpay) {
                 try {
@@ -821,220 +947,22 @@ router.post("/razorpay/webhook", async (req, res) => {
     }
 });
 
-// Stripe Stripe Webhook
-router.post("/stripe/webhook", async (req, res) => {
-    const sig = req.headers['stripe-signature'];
-    const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET;
-
-    if (!endpointSecret || !sig) {
-        // Warning: This route MUST use express.raw({type: 'application/json'}) in index.ts for the exact buffer
-        return res.status(400).send(`Webhook Error: Missing secret or signature`);
-    }
-
-    if (!stripe) {
-        console.warn("Stripe webhook received but Stripe is not configured (missing STRIPE_SECRET_KEY).");
-        return res.status(503).send("Webhook Error: Stripe not configured");
-    }
-
-    try {
-        // Important: this requires req.body to be the raw buffer, which requires index.ts changes
-        // For standard express.json(), Stripe signature verification will fail.
-        let event;
-        try {
-            event = stripe.webhooks.constructEvent(req.body, sig, endpointSecret);
-        } catch (err: any) {
-            console.warn("Stripe webhook constructEvent failed - ensuring raw body parsing is set up in index.ts", err.message);
-            return res.status(400).send(`Webhook Error: ${err.message}`);
-        }
-
-        if (event.type === 'payment_intent.succeeded') {
-            const paymentIntent = event.data.object as Stripe.PaymentIntent;
-            console.log('Stripe PaymentIntent was successful!', paymentIntent.id);
-            // Update DB
-        }
-
-        res.json({ received: true });
-    } catch (err: any) {
-        console.error("Stripe webhook error:", err);
-        res.status(500).send(`Webhook Error: ${err.message}`);
-    }
-});
-
 // Cash on Delivery: Create Order
-router.post("/cod/create-order", async (req, res) => {
-    try {
-        const { amount, orderId, customerId, milkmanId, description, customerPhone } = req.body;
-        const requesterId = (req as any).user?.id ?? null;
-
-        // Derive the authoritative customer/milkman from the bill — never trust
-        // client-sent ids (the old `milkmanId || 1` fallback misattributed COD
-        // payments to milkman #1).
-        let billCustomerId: number | null = customerId ?? null;
-        let billMilkmanId: number | null = milkmanId ?? null;
-        if (typeof orderId === "string" && orderId.startsWith("BILL_")) {
-            const [bill] = await db.select().from(bills).where(eq(bills.id, parseInt(orderId.replace("BILL_", "")))).limit(1);
-            if (bill) {
-                billCustomerId = bill.customerId ?? billCustomerId;
-                billMilkmanId = bill.milkmanId ?? billMilkmanId;
-            }
-        }
-
-        // Reuse the OTP already outstanding for this bill rather than minting a
-        // new one. Verification only ever checks the newest pending row, so a
-        // second tap used to silently invalidate the code the customer was
-        // holding — they would read out a perfectly good OTP and be told it was
-        // wrong, with no way to recover.
-        const [outstanding] = await db
-            .select()
-            .from(payments)
-            .where(and(
-                eq(payments.orderId, orderId),
-                eq(payments.paymentMethod, "cod"),
-                eq(payments.status, "pending"),
-            ))
-            .orderBy(desc(payments.createdAt))
-            .limit(1);
-
-        const existingDetails: any = outstanding?.paymentDetails || {};
-        const stillValid =
-            existingDetails.codOtp &&
-            existingDetails.expiresAt &&
-            new Date(existingDetails.expiresAt) > new Date();
-
-        const otp = stillValid
-            ? String(existingDetails.codOtp)
-            : Math.floor(100000 + Math.random() * 900000).toString();
-
-        // Cash collection starting. Reported once per bill, not per retry —
-        // a reused OTP means the customer is still on the same payment.
-        if (!stillValid) {
-            notifyOps("money", `Cash payment started: ${orderId} — ${rs(amount)}`);
-        }
-
-        if (!stillValid) {
-            await db.insert(payments).values({
-                userId: requesterId,
-                orderId,
-                amount: String(amount ?? "0"),
-                status: "pending",
-                paymentMethod: "cod",
-                customerId: billCustomerId,
-                milkmanId: billMilkmanId,
-                paymentDetails: {
-                    codOtp: otp,
-                    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
-                },
-            });
-        }
-
-        // Who is asking? This endpoint is called by the customer from Checkout
-        // when they choose cash, and the answer decides who may see the code.
-        const me = await callerIdentities(req);
-        const callerIsPayer =
-            me.customerId != null && billCustomerId != null && me.customerId === billCustomerId;
-
-        // Deliver the OTP by push as well, to the customer only.
-        //
-        // It used to go by SMS alone, through an Android gateway phone that
-        // stopped running in June — so every code queued and none arrived, and
-        // no COD payment could ever be completed.
-        //
-        // Deliberately NOT posted into the chat: the milkman can read the chat,
-        // and an OTP the collector can see proves nothing about the customer
-        // being present to approve the payment.
-        const otpRecipients: (string | null | undefined)[] = [];
-        if (billCustomerId != null) {
-            const cust = await db.query.customers.findFirst({
-                where: eq(customers.id, billCustomerId),
-            });
-            if (cust?.userId) otpRecipients.push(cust.userId);
-        }
-        await notifyUsers(
-            otpRecipients,
-            "Payment code",
-            `Share code ${otp} with your milkman to confirm ₹${amount}.`,
-            { type: "cod_otp" },
-        );
-
-        // Tell the milkman cash is coming, so he knows to collect and can open
-        // Accept Payments. Nothing told him at all before this — the customer
-        // chose cash and the milkman never found out.
-        if (billMilkmanId != null) {
-            const mk = await db.query.milkmen.findFirst({ where: eq(milkmen.id, billMilkmanId) });
-            const payerName = billCustomerId != null
-                ? (await db.query.customers.findFirst({ where: eq(customers.id, billCustomerId) }))?.name
-                : null;
-            await notifyUsers(
-                [mk?.userId],
-                "Cash payment pending",
-                `${payerName || "A customer"} will pay ₹${amount} in cash. Ask for their 6-digit code to confirm.`,
-                { type: "cod_pending", data: { orderId: String(orderId) } },
-            );
-        }
-
-        // SMS stays queued as a second channel for whenever the gateway runs
-        // again. It is no longer the only way the code can arrive.
-        if (customerPhone) {
-            await db.insert(smsQueue).values({
-                phone: customerPhone,
-                message: `Your Dooodhwala COD OTP is ${otp}. Please share this with your milkman to confirm payment of Rs.${amount}.`,
-                status: "pending",
-                attempts: 0
-            });
-        }
-
-        // Return the code to the payer, and only to the payer.
-        //
-        // The customer is standing in the app when they choose cash, so handing
-        // it back in the response is the one delivery that cannot fail — no
-        // push token, no SMS gateway, no network round trip to go wrong. If the
-        // milkman ever calls this endpoint he gets everything except the code,
-        // because the whole point is that he has to be told it by the customer.
-        res.json({
-            success: true,
-            otpSent: true,
-            codOTP: callerIsPayer ? otp : undefined,
-            pushOtpSent: otpRecipients.length > 0,
-            smsOtpSent: !!customerPhone,
-            reused: !!stillValid,
-            message: callerIsPayer
-                ? "Show this code to your milkman when you pay."
-                : "The customer has been sent their payment code.",
-        });
-
-    } catch (error) {
-        console.error("COD create order error:", error);
-        res.status(500).json({ message: "Failed to place COD order" });
-    }
+// POST /api/payments/cod/create-order — switched off.
+//
+// Cash on delivery is not offered. The app no longer shows the choice, but
+// every copy already installed still does, and those keep running until their
+// owners update — so the refusal lives here, not only in the UI.
+//
+// /cod/pending and /cod/verify-otp stay open so anything already outstanding
+// can still be settled. To bring cash back, restore this handler from git
+// (it was removed in this commit) and put the choice back in CheckoutScreen,
+// in the same release.
+router.post("/cod/create-order", async (_req, res) => {
+    res.status(503).json({
+        success: false,
+        message: "Cash on delivery is unavailable. Please pay online instead.",
+    });
 });
-
-// Stripe: Create Payment Intent
-router.post("/stripe/create-intent", async (req, res) => {
-    try {
-        if (!stripe) {
-            return res.status(503).json({ message: "Stripe is not configured. Contact support." });
-        }
-
-        const { amount, description } = req.body;
-
-        const paymentIntent = await stripe.paymentIntents.create({
-            amount: Math.round(amount * 100),
-            currency: "inr",
-            description: description || "Dooodhwala Payment",
-            automatic_payment_methods: {
-                enabled: true,
-            },
-        });
-
-        res.json({
-            clientSecret: paymentIntent.client_secret,
-        });
-
-    } catch (error) {
-        console.error("Stripe create intent error:", error);
-        res.status(500).json({ message: "Stripe initialization failed" });
-    }
-});
-
 
 export default router;

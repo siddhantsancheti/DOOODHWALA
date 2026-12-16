@@ -24,7 +24,6 @@ import {
   MessageCircle,
   Receipt,
   CheckCircle,
-  DollarSign,
   Calculator
 } from "lucide-react";
 
@@ -199,10 +198,6 @@ export default function Features() {
             <div className="feature-card-mobile text-center">
               <Star className="h-6 w-6 mx-auto mb-2 text-yellow-600" />
               <h4 className="font-medium text-sm">Service Requests</h4>
-            </div>
-            <div className="feature-card-mobile text-center">
-              <DollarSign className="h-6 w-6 mx-auto mb-2 text-emerald-600" />
-              <h4 className="font-medium text-sm">Stripe Payments</h4>
             </div>
             <div className="feature-card-mobile text-center">
               <Calculator className="h-6 w-6 mx-auto mb-2 text-pink-600" />

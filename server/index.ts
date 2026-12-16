@@ -54,15 +54,19 @@ app.use(cors({
 // Rate Limiting
 const limiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
-    max: (process.env.NODE_ENV === 'development' || !process.env.NODE_ENV) ? 100000 : 200, // Limit each IP to 200 requests per `window` (here, per 15 minutes)
+    // Per IP, and an Indian mobile IP is not one person: carrier-grade NAT puts
+    // a whole neighbourhood of Jio or Airtel customers behind one address, so a
+    // ceiling sized for a single user locks all of them out at once. This is a
+    // flood guard, nothing more - what actually needs to be tight is guarded
+    // where it lives (the OTP limiters in authRoutes and paymentRoutes).
+    max: (process.env.NODE_ENV === 'development' || !process.env.NODE_ENV) ? 100000 : 1200,
     standardHeaders: true,
     legacyHeaders: false,
 });
 // Apply rate limiter only to API routes
 app.use("/api", limiter);
 
-// Payment webhooks must use raw body parsing for signature verification.
-app.use("/api/payments/stripe/webhook", express.raw({ type: 'application/json' }));
+// The Razorpay webhook must use raw body parsing for signature verification.
 app.use("/api/payments/razorpay/webhook", express.raw({ type: 'application/json' }));
 
 app.use(express.json());

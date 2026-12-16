@@ -13,7 +13,7 @@ import { apiRequest, queryClient } from '../../lib/queryClient';
 import { LinearGradient } from 'expo-linear-gradient';
 import {
   CheckCircle, X, Phone, MessageCircle, ChevronRight, TrendingUp, BarChart3, AlertCircle,
-  Clock, Send, MessageSquare, Bell, Plus, IndianRupee, Edit, Trash2, Banknote, Receipt, Calendar, Wifi, WifiOff,
+  Clock, Send, MessageSquare, Bell, Plus, IndianRupee, Edit, Trash2, Receipt, Calendar, Wifi, WifiOff,
   Moon, Sun, Languages, LogOut, Headset, Check, Truck, Settings, User, Navigation, Package, DollarSign, Users, ClipboardList
 } from 'lucide-react-native';
 import { lightColors, darkColors, fontSize, fontWeight, borderRadius, spacing, shadows } from '../../theme';
@@ -76,8 +76,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
   const [newProduct, setNewProduct] = useState({ name: "", price: "" });
   const [showEarningsModal, setShowEarningsModal] = useState(false);
   const [editingPricing, setEditingPricing] = useState<any>(null);
-  const [showCODModal, setShowCODModal] = useState(false);
-  const [codOtp, setCodOtp] = useState("");
   const [editingProduct, setEditingProduct] = useState<any>(null);
   const [isAddingProduct, setIsAddingProduct] = useState(false);
   const [selectedAnalyticsCustomer, setSelectedAnalyticsCustomer] = useState<any>(null);
@@ -385,12 +383,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
     },
   });
 
-  const { data: codPayments = [], refetch: refetchCODPayments } = useQuery<any[]>({
-    queryKey: ["/api/payments/cod/pending", milkmanProfile?.id],
-    enabled: !!milkmanProfile?.id,
-    refetchInterval: 12000, // live: pending cash payments appear automatically
-  });
-
   const { data: milkmanBills = [] } = useQuery<any[]>({
     queryKey: [`/api/bills/milkman?milkmanId=${milkmanProfile?.id}`],
     enabled: !!milkmanProfile?.id,
@@ -433,25 +425,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
     });
     return { total, byDate, orderCount: msgs.length };
   };
-
-  const verifyOtpMutation = useMutation({
-    mutationFn: async ({ paymentId, otp }: { paymentId: number; otp: string }) => {
-      return await apiRequest({
-        url: "/api/payments/cod/verify-otp",
-        method: "POST",
-        body: { paymentId, otp }
-      });
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/payments/cod/pending", milkmanProfile?.id] });
-      queryClient.invalidateQueries({ queryKey: ["/api/orders/milkman"] });
-      setShowCODModal(false);
-      Alert.alert("Success", "COD payment verified successfully");
-    },
-    onError: (error: any) => {
-      Alert.alert("Error", error.message || "OTP verification failed");
-    }
-  });
 
   const todaysDateString = useMemo(() => new Date().toDateString(), []);
   const todaysOrders = useMemo(() => {
@@ -859,16 +832,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
             onPress={() => setShowRequestsModal(true)}
             styles={styles}
           />
-          <ActionTile
-            icon={<Banknote size={22} color="#A8730F" />}
-            tint={isDark ? 'rgba(234,179,8,0.18)' : '#FBEFD5'}
-            value={String(codPayments.length)}
-            label={t('acceptPayments')}
-            badge={codPayments.length}
-            badgeColor="#2F7D5B"
-            onPress={() => setShowCODModal(true)}
-            styles={styles}
-          />
         </View>
 
         {/* Orders — full width: the list, not a number, is the point here. */}
@@ -914,61 +877,6 @@ export default function MilkmanDashboardScreen({ navigation, route }: any) {
 
       </ScrollView>
 
-      {/* COD Verification Modal */}
-      <Modal visible={showCODModal} animationType="slide" presentationStyle="pageSheet" statusBarTranslucent navigationBarTranslucent>
-        <View style={[styles.modalWrapper, { backgroundColor: colors.background }]}>
-          <View style={[styles.modalHeader, { backgroundColor: surfaceColor, borderBottomColor: borderColor }]}>
-            <Text style={[styles.modalTitle, { color: textColor, fontFamily: fontFamilyBold }]}>{t('codVerification')}</Text>
-            <TouchableOpacity onPress={() => setShowCODModal(false)} style={styles.closeBtn}>
-              <X size={24} color={textColor} />
-            </TouchableOpacity>
-          </View>
-          <KeyboardAvoider>
-          <ScrollView style={styles.modalContent} contentContainerStyle={{ paddingBottom: 60 }} keyboardShouldPersistTaps="handled">
-            {codPayments.length === 0 ? (
-              <View style={styles.emptyList}>
-                <CheckCircle size={48} color="#2F7D5B" />
-                <Text style={[styles.emptyListTitle, { color: textColor, fontFamily: fontFamilyBold }]}>{t('noPendingCod')}</Text>
-                <Text style={[styles.emptyListSub, { color: textMuted, fontFamily }]}>{t('allVerified')}</Text>
-              </View>
-            ) : (
-              codPayments.map((payment: any) => (
-                <View key={payment.id} style={[styles.modalCard, { backgroundColor: surfaceColor, borderColor }]}>
-                  <View style={styles.mOrderTop}>
-                    <View style={{ flex: 1 }}>
-                      <Text style={[styles.mOrderName, { color: textColor, fontFamily: fontFamilyBold }]}>{t('order')} #{payment.orderId}</Text>
-                      <Text style={[styles.txDate, { color: textMuted, fontFamily }]}>{new Date(payment.createdAt).toLocaleString()}</Text>
-                    </View>
-                    <Text style={{ fontSize: 18, fontWeight: '700', color: colors.success, fontFamily: fontFamilyBold }}>₹{payment.amount}</Text>
-                  </View>
-                  
-                  <View style={{ marginTop: 16, backgroundColor: isDark ? '#332C25' : '#F0E9DE', padding: 12, borderRadius: 8 }}>
-                    <Text style={{ color: textMuted, fontSize: 12, marginBottom: 8, fontFamily: fontFamilyBold }}>{t('enterOtpPrompt')}</Text>
-                    <TextInput
-                      style={[styles.input, { backgroundColor: isDark ? '#1A1714' : '#FFFFFF', borderColor, color: textColor, borderWidth: 1, textAlign: 'center', fontSize: 24, letterSpacing: 8, fontWeight: '700', fontFamily: fontFamilyBold }]}
-                      placeholder="000000"
-                      keyboardType="numeric"
-                      maxLength={6}
-                      value={codOtp}
-                      onChangeText={setCodOtp}
-                    />
-                    <TouchableOpacity 
-                      style={[styles.primaryBtn, { marginTop: 12, backgroundColor: codOtp.length === 6 ? '#2F7D5B' : '#A99B89' }]}
-                      disabled={codOtp.length !== 6 || verifyOtpMutation.isPending}
-                      onPress={() => verifyOtpMutation.mutate({ paymentId: payment.id, otp: codOtp })}
-                    >
-                      <Text style={[styles.primaryBtnText, { fontFamily: fontFamilyBold }]}>
-                        {verifyOtpMutation.isPending ? t('verifying') : t('verifyPayment')}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
-                </View>
-              ))
-            )}
-          </ScrollView>
-          </KeyboardAvoider>
-        </View>
-      </Modal>
 
       {/* Service Requests Modal — accept & set pricing */}
       <Modal visible={showRequestsModal} animationType="slide" presentationStyle="pageSheet" statusBarTranslucent navigationBarTranslucent>

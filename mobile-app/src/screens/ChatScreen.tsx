@@ -143,8 +143,11 @@ export default function ChatScreen({ route, navigation }: any) {
   const { data: history = [], isLoading: isHistoryLoading } = useQuery<any[]>({
     queryKey: [chatFeedKey],
     enabled: !!milkmanId,
-    // Poll as a fallback so messages still arrive even if the WebSocket drops.
-    refetchInterval: 4000,
+    // Poll as a fallback so messages still arrive even if the WebSocket drops -
+    // slowly while the socket is up, faster when it is not. A flat 4s poll is
+    // 225 requests per 15 minutes from this one query, which on its own walks
+    // past the server's per-IP ceiling: the screen used to 429 itself.
+    refetchInterval: isConnected ? 20000 : 5000,
   });
 
   // Current Bill
@@ -998,7 +1001,18 @@ export default function ChatScreen({ route, navigation }: any) {
               </View>
             </View>
             
-            <TouchableOpacity style={{ backgroundColor: colors.success, padding: 16, borderRadius: 12, alignItems: 'center' }} onPress={() => { setShowBillSummary(false); navigation.navigate('Checkout', { amount: currentBill?.totalAmount }); }}>
+            <TouchableOpacity style={{ backgroundColor: colors.success, padding: 16, borderRadius: 12, alignItems: 'center' }} onPress={() => {
+              if (!currentBill?.id) return;
+              setShowBillSummary(false);
+              // Without orderId the checkout invented ORDER_<timestamp>, which
+              // matches no bill - the customer paid and the bill stayed unpaid.
+              navigation.navigate('Checkout', {
+                amount: Number(currentBill.totalAmount),
+                description: `Bill #${currentBill.id}`,
+                orderId: `BILL_${currentBill.id}`,
+                paymentType: 'single',
+              });
+            }}>
               <Text style={{ color: '#FFF', fontWeight: 'bold', fontSize: 16 }}>{t('payNow')}</Text>
             </TouchableOpacity>
             <TouchableOpacity style={{ padding: 16, alignItems: 'center', marginTop: 8 }} onPress={() => setShowBillSummary(false)}>

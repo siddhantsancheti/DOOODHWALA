@@ -55,7 +55,6 @@ export function PaymentModal({ isOpen, onClose, amount, description = "Payment" 
       setLocation(`/checkout?amount=${amount}&description=${encodeURIComponent(description)}&defaultTab=cod`);
       onClose();
     } else if (methodId === "card") {
-      // Redirect to Stripe checkout page
       setLocation("/checkout");
       onClose();
     } else {

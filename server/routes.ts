@@ -36,11 +36,11 @@ export function registerRoutes(app: Express): Server {
     app.use("/api/orders", authenticateToken, orderRoutes);
     app.use("/api/service-requests", authenticateToken, serviceRequestRoutes);
     app.use("/api/bills", authenticateToken, paymentRoutes); // Mapping bills to payment routes for now
-    // Payment gateway webhooks (Razorpay/Stripe) authenticate via their own
-    // signature header, NOT a JWT — exempt them from authenticateToken so the
-    // gateway's POSTs reach the signature-verifying handlers instead of 401ing.
+    // The Razorpay webhook authenticates with its own signature header, NOT a
+    // JWT — exempt it from authenticateToken so Razorpay's POSTs reach the
+    // signature-verifying handler instead of 401ing.
     const paymentsAuth = (req: any, res: any, next: any) => {
-        if (req.path.startsWith("/razorpay/webhook") || req.path.startsWith("/stripe/webhook")) {
+        if (req.path.startsWith("/razorpay/webhook")) {
             return next();
         }
         return authenticateToken(req, res, next);

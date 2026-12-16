@@ -1,5 +1,3 @@
-import { useStripe, Elements, PaymentElement, useElements } from '@stripe/react-stripe-js';
-import { loadStripe } from '@stripe/stripe-js';
 import { useEffect, useState } from 'react';
 import { apiRequest } from "@/lib/queryClient";
 import { useToast } from "@/hooks/use-toast";
@@ -13,12 +11,6 @@ import { Separator } from "@/components/ui/separator";
 // Get search params from URL
 import { CreditCard, Smartphone, Wallet, Check, Banknote, Truck, ArrowLeft } from "lucide-react";
 
-// Initialize Stripe only if key is available
-let stripePromise: Promise<any> | null = null;
-if (import.meta.env.VITE_STRIPE_PUBLIC_KEY) {
-  stripePromise = loadStripe(import.meta.env.VITE_STRIPE_PUBLIC_KEY);
-}
-
 declare global {
   interface Window {
     Razorpay: any;
@@ -30,53 +22,6 @@ interface CheckoutProps {
   orderId?: string;
   description?: string;
 }
-
-const StripeCheckoutForm = ({ amount, orderId, description }: CheckoutProps) => {
-  const stripe = useStripe();
-  const elements = useElements();
-  const { toast } = useToast();
-  const [loading, setLoading] = useState(false);
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-
-    if (!stripe || !elements) {
-      setLoading(false);
-      return;
-    }
-
-    const { error } = await stripe.confirmPayment({
-      elements,
-      confirmParams: {
-        return_url: `${window.location.origin}/payment-success`,
-      },
-    });
-
-    if (error) {
-      toast({
-        title: "Payment Failed",
-        description: error.message,
-        variant: "destructive",
-      });
-    } else {
-      toast({
-        title: "Payment Successful",
-        description: "Your payment has been processed successfully!",
-      });
-    }
-    setLoading(false);
-  };
-
-  return (
-    <form onSubmit={handleSubmit} className="space-y-6">
-      <PaymentElement />
-      <Button type="submit" disabled={!stripe || loading} className="w-full">
-        {loading ? "Processing..." : `Pay ₹${amount}`}
-      </Button>
-    </form>
-  );
-};
 
 const RazorpayCheckout = ({ amount, orderId, description }: CheckoutProps) => {
   const { toast } = useToast();
@@ -433,31 +378,6 @@ export default function Checkout() {
     ? `Consolidated Group Bill - All Members`
     : urlParams.get('description') || 'DOOODHWALA Milk Delivery';
 
-  const [stripeClientSecret, setStripeClientSecret] = useState("");
-  const [stripeLoading, setStripeLoading] = useState(false);
-
-  const initializeStripePayment = async () => {
-    if (!stripePromise) {
-      return;
-    }
-
-    setStripeLoading(true);
-    try {
-      const response = await apiRequest("/api/payments/stripe/create-intent", "POST", {
-        amount,
-        orderId,
-        description,
-      });
-
-      const data = await response.json();
-      setStripeClientSecret(data.clientSecret);
-    } catch (error) {
-      console.error("Failed to initialize Stripe payment:", error);
-    } finally {
-      setStripeLoading(false);
-    }
-  };
-
   return (
     <div className="min-h-screen bg-gradient-to-br from-blue-50 to-indigo-100 p-2 sm:p-4 mobile-optimized">
       <div className="max-w-2xl mx-auto container-responsive">
@@ -519,7 +439,7 @@ export default function Checkout() {
         <Card className="card-mobile">
           <CardContent className="p-4 sm:p-6">
             <Tabs defaultValue={defaultTab} className="w-full">
-              <TabsList className="grid w-full grid-cols-1 sm:grid-cols-3 gap-2 sm:gap-0 h-auto sm:h-10 p-1">
+              <TabsList className="grid w-full grid-cols-1 sm:grid-cols-2 gap-2 sm:gap-0 h-auto sm:h-10 p-1">
                 <TabsTrigger value="cod" className="flex items-center gap-2 py-3 sm:py-2">
                   <Banknote className="h-4 w-4" />
                   <span className="responsive-text-sm">Cash on Delivery</span>
@@ -527,10 +447,6 @@ export default function Checkout() {
                 <TabsTrigger value="razorpay" className="flex items-center gap-2 py-3 sm:py-2">
                   <CreditCard className="h-4 w-4" />
                   <span className="responsive-text-sm">UPI & Cards</span>
-                </TabsTrigger>
-                <TabsTrigger value="stripe" className="flex items-center gap-2 py-3 sm:py-2" disabled={!stripePromise}>
-                  <Wallet className="h-4 w-4" />
-                  <span className="responsive-text-sm">International</span>
                 </TabsTrigger>
               </TabsList>
 
@@ -542,29 +458,6 @@ export default function Checkout() {
                 <TabsContent value="razorpay" className="mt-0">
                   <RazorpayCheckout amount={amount} orderId={orderId} description={description} />
                 </TabsContent>
-
-                <TabsContent value="stripe" className="mt-0">
-                  {!stripePromise ? (
-                    <div className="text-center py-8">
-                      <p className="text-gray-500 responsive-text-base">International payments currently unavailable</p>
-                      <p className="text-gray-400 responsive-text-sm mt-2">Please use Cash on Delivery or UPI payments</p>
-                    </div>
-                  ) : stripeLoading ? (
-                    <div className="flex items-center justify-center py-12">
-                      <div className="animate-spin w-8 h-8 border-4 border-primary border-t-transparent rounded-full" />
-                    </div>
-                  ) : !stripeClientSecret ? (
-                    <div className="text-center py-8">
-                      <Button onClick={initializeStripePayment} disabled={stripeLoading} className="w-full">
-                        {stripeLoading ? "Loading..." : "Initialize Payment"}
-                      </Button>
-                    </div>
-                  ) : (
-                    <Elements stripe={stripePromise} options={{ clientSecret: stripeClientSecret }}>
-                      <StripeCheckoutForm amount={amount} orderId={orderId} description={description} />
-                    </Elements>
-                  )}
-                </TabsContent>
               </div>
             </Tabs>
           </CardContent>
@@ -572,7 +465,7 @@ export default function Checkout() {
 
         <div className="mt-6 text-center text-sm text-gray-500">
           <p>Your payment information is encrypted and secure</p>
-          <p className="mt-1">Powered by Razorpay & Stripe</p>
+          <p className="mt-1">Powered by Razorpay</p>
         </div>
       </div>
     </div>

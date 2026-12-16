@@ -7,8 +7,6 @@ export type User = {
     lastName: string | null;
     profileImageUrl: string | null;
     userType: 'customer' | 'milkman' | 'admin' | null;
-    stripeCustomerId: string | null;
-    stripeSubscriptionId: string | null;
     isVerified: boolean | null;
     fcmToken: string | null;
     latitude: string | null;

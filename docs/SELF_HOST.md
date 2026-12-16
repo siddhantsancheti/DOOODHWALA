@@ -146,13 +146,11 @@ value, so chat and delivery ticks follow automatically.
    curl https://api.dooodhwala.com/healthz          # {"status":"ok"}
    curl https://api.dooodhwala.com/api/legal/terms/customer | head -c 100
    ```
-2. **Point the webhooks at the new URL** (both providers — Stripe is easy to
-   forget, and a missed payment webhook means a customer pays and the bill
-   stays unpaid):
+2. **Point the webhook at the new URL** (easy to forget, and a missed payment
+   webhook means a customer pays and the bill stays unpaid):
    - Razorpay → Webhooks → `https://api.dooodhwala.com/api/payments/razorpay/webhook`
-   - Stripe → Developers → Webhooks → `https://api.dooodhwala.com/api/payments/stripe/webhook`
 
-   Keep the existing signing secrets, and keep the old Render endpoints active
+   Keep the existing signing secret, and keep the old Render endpoints active
    until cutover is confirmed — a payment in flight may still hit them.
 3. **Flip the app:** Supabase → Table Editor → `app_config` → row
    `key = api_url` → set `value` to `https://api.dooodhwala.com`.
@@ -250,11 +248,13 @@ direct connection (port 5432) for `DATABASE_URL`; it serves the app equally
 well.
 
 **Write `.env` on the server, or strip carriage returns.** A file created in
-Notepad on Windows carries CRLF line endings, and the trailing `` becomes
+Notepad on Windows carries CRLF line endings, and the trailing `
+` becomes
 part of every value — producing baffling errors like a database name that
 "does not exist". Fix with:
 ```bash
-sudo sed -i 's/$//' /home/dooodhwala/DOOODHWALA/.env
+sudo sed -i 's/
+$//' /home/dooodhwala/DOOODHWALA/.env
 ```
 
 ## Backups: what is actually protected
@@ -292,9 +292,12 @@ sudo -iu dooodhwala /home/dooodhwala/DOOODHWALA/deploy/update.sh
 sudo systemctl restart dooodhwala
 ```
 
-Backs up first, then pulls, installs, builds and migrates. It builds **before**
-you restart, so a broken build leaves the running server untouched instead of
-taking the app down while you debug.
+Backs up first, then pulls, installs and builds. It does **not** migrate: the
+script says so itself, because `drizzle-kit push` prompts interactively and on
+this database offers to rename `app_config`, the table every installed phone
+reads its server address from. Schema changes go on by hand. It builds
+**before** you restart, so a broken build leaves the running server untouched
+instead of taking the app down while you debug.
 
 ## Checking on it
 

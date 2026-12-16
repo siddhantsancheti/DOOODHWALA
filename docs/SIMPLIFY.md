@@ -8,7 +8,7 @@ opportunistically — none are urgent, all reduce future bugs. ✅ = safe/low-ri
 - ✅ **`smsQueue` table / SMS gateway** — leftover from the old gateway; verify nothing writes to it, then drop.
 
 ## Payments
-- **Three near-identical "mark bill paid" blocks** (Razorpay single, Razorpay group/stripe, COD OTP) each: lookup bill → set paid → record payment → (now) notifyBillPaid. Extract one `settleBill(billId, userId, method, paymentMeta)` helper. ✅ now that `notifyBillPaid` exists, this is a natural next step.
+- **Three near-identical "mark bill paid" blocks** (Razorpay single, Razorpay webhook, COD OTP) each: lookup bill → set paid → record payment → (now) notifyBillPaid. Extract one `settleBill(billId, userId, method, paymentMeta)` helper. ✅ now that `notifyBillPaid` exists, this is a natural next step.
 - **`amount` trust** is already handled (server reads bill amount) — good; keep that invariant when refactoring.
 
 ## Orders

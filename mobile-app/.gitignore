@@ -22,6 +22,10 @@ expo-env.d.ts
 # EAS local credentials (secrets — never commit)
 /credentials.json
 /credentials/
+# Google Cloud service account with Play Console publishing rights. eas-cli
+# reads it from this machine at submit time and .easignore governs what the
+# builder receives, so ignoring it breaks nothing — and this repo is public.
+/play-store-service-account.json
 
 # Metro
 .metro-health-check*

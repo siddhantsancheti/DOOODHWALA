@@ -1,0 +1,178 @@
+diff --git a/mobile-app/src/screens/LoginScreen.tsx b/mobile-app/src/screens/LoginScreen.tsx
+index d97d1bf..ad7b75c 100644
+--- a/mobile-app/src/screens/LoginScreen.tsx
++++ b/mobile-app/src/screens/LoginScreen.tsx
+@@ -16,7 +16,6 @@ import {
+ } from 'react-native';
+ import { Phone, ArrowRight, RotateCcw, Loader2, Globe, Check } from 'lucide-react-native';
+ import KeyboardAvoider from '../components/KeyboardAvoider';
+-import auth, { FirebaseAuthTypes } from '@react-native-firebase/auth';
+ import { useAuth } from '../hooks/useAuth';
+ import { lightColors, darkColors, fontSize, fontWeight, borderRadius, spacing, shadows } from '../theme';
+ import { useTranslation } from '../contexts/LanguageContext';
+@@ -24,18 +23,13 @@ import { Language } from '../lib/translations';
+ 
+ const logo = require('../../assets/logo.png');
+ 
+-// Which Firebase uid has already been exchanged for an app JWT. Module scope
+-// so it outlives this screen's mount lifecycle.
+-let exchangedUid: string | null = null;
+-
+ export default function LoginScreen({ navigation }: any) {
+-  const { firebaseLogin } = useAuth();
++  const { sendOtp, login } = useAuth();
+   const { t, language, setLanguage, fontFamily, fontFamilyBold, colors, isDark } = useTranslation();
+ 
+   const [step, setStep] = useState<'phone' | 'otp'>('phone');
+   const [phone, setPhone] = useState('');
+   const [otp, setOtp] = useState('');
+-  const [confirmation, setConfirmation] = useState<FirebaseAuthTypes.ConfirmationResult | null>(null);
+   const [isOtpLoading, setIsOtpLoading] = useState(false);
+   const [isLoginLoading, setIsLoginLoading] = useState(false);
+   const [resendTimer, setResendTimer] = useState(0);
+@@ -44,46 +38,6 @@ export default function LoginScreen({ navigation }: any) {
+ 
+   const styles = React.useMemo(() => createStyles(colors, isDark, fontFamily, fontFamilyBold), [colors, isDark, fontFamily, fontFamilyBold]);
+ 
+-  // Single completion path for Firebase phone-auth. On Android the SMS can be
+-  // auto-retrieved/instant-verified in the background, which signs the user in
+-  // WITHOUT a manual confirm() — and a later manual confirm() then throws
+-  // auth/session-expired. Listening to onAuthStateChanged catches BOTH the
+-  // auto-verified and the manual-confirm cases and exchanges the ID token for
+-  // our app JWT exactly once.
+-  //
+-  // The guard is module-scoped and keyed on the Firebase uid, not a ref. A ref
+-  // is reset by a remount, and this screen does remount: anything that briefly
+-  // clears the app token sends the navigator back here, a fresh listener
+-  // attaches, the Firebase user is still signed in, and it exchanges again. One
+-  // sign-up produced twenty-seven logins in a single second that way.
+-  useEffect(() => {
+-    const unsub = auth().onAuthStateChanged(async (user) => {
+-      // Signed out: forget the guard, or logging back in as the same person
+-      // would be refused because that uid had already been exchanged once.
+-      if (!user) {
+-        exchangedUid = null;
+-        return;
+-      }
+-      if (exchangedUid !== user.uid) {
+-        exchangedUid = user.uid;
+-        setIsLoginLoading(true);
+-        try {
+-          const idToken = await user.getIdToken(true);
+-          if (!idToken) throw new Error('Verification failed');
+-          await firebaseLogin({ idToken });
+-          // AppNavigator switches automatically once the JWT is stored.
+-        } catch (e: any) {
+-          // Only a genuine failure reopens the door, so a retry is possible
+-          // but a remount alone is not enough to trigger one.
+-          exchangedUid = null;
+-          setIsLoginLoading(false);
+-          showAlert(t('invalidOtp') || 'Login failed', firebaseErrorMessage(e));
+-        }
+-      }
+-    });
+-    return unsub;
+-  }, []);
+-
+   useEffect(() => {
+     let interval: NodeJS.Timeout;
+     if (step === 'otp' && resendTimer > 0) {
+@@ -113,17 +67,15 @@ export default function LoginScreen({ navigation }: any) {
+     }
+   };
+ 
+-  // Map common Firebase auth error codes to friendly messages.
+-  const firebaseErrorMessage = (error: any): string => {
+-    switch (error?.code) {
+-      case 'auth/network-request-failed': return 'Check your internet connection and try again.';
+-      case 'auth/invalid-phone-number': return t('invalidPhone') || 'Invalid phone number.';
+-      case 'auth/too-many-requests': return 'Too many attempts. Please try again later.';
+-      case 'auth/invalid-verification-code': return t('checkOtp') || 'Incorrect code. Please check and try again.';
+-      case 'auth/session-expired': return 'Code expired. Please request a new one.';
+-      case 'auth/quota-exceeded': return 'SMS limit reached. Please try again later.';
+-      default: return error?.message || t('waitTryAgain') || 'Something went wrong.';
++  // Our own API answers in finished sentences, so they are shown as they come.
++  // The one exception is the unreachable-server case, which arrives phrased for
++  // a developer ("Is the server running?") and means nothing to a milkman.
++  const authErrorMessage = (error: any): string => {
++    const msg = String(error?.message || '');
++    if (/Cannot reach server|Network request failed|Failed to fetch/i.test(msg)) {
++      return t('checkConnection') || 'Check your internet connection and try again.';
+     }
++    return msg || t('waitTryAgain') || 'Something went wrong.';
+   };
+ 
+   const handleSendOTP = async () => {
+@@ -133,56 +85,45 @@ export default function LoginScreen({ navigation }: any) {
+     }
+     setIsOtpLoading(true);
+     try {
+-      const e164Phone = `+91${phone}`;
+-      const conf = await auth().signInWithPhoneNumber(e164Phone);
+-      setConfirmation(conf);
++      // The code is generated and stored by our own server, which queues the
++      // SMS for the gateway phone to send from its SIM. Nothing here waits for
++      // delivery — a queued message is as far as this call can confirm.
++      await sendOtp({ phone });
+       setStep('otp');
+       setResendTimer(60);
+     } catch (error: any) {
+-      showAlert(t('failedSendOtp') || 'Failed to send OTP', firebaseErrorMessage(error));
++      showAlert(t('failedSendOtp') || 'Failed to send OTP', authErrorMessage(error));
+     } finally {
+       setIsOtpLoading(false);
+     }
+   };
+ 
+   const handleVerifyOTP = async () => {
+-    // If Android already auto-verified, a Firebase user exists and the
+-    // onAuthStateChanged listener is completing (or has completed) login —
+-    // nothing to do here.
+-    if (auth().currentUser) {
+-      setIsLoginLoading(true);
+-      return;
+-    }
+-    if (!confirmation) {
+-      showAlert(t('error'), t('waitTryAgain') || 'Please request a new code.');
+-      return;
+-    }
+     setIsLoginLoading(true);
+     try {
+-      // Confirm the OTP with Firebase. On success the user is signed in and the
+-      // onAuthStateChanged listener exchanges the ID token for our app JWT.
+-      await confirmation.confirm(otp);
++      // One round trip: the server checks the code and returns the app JWT,
++      // which useAuth stores. AppNavigator switches away from this screen as
++      // soon as that lands, so the spinner is deliberately left running on the
++      // success path — there is no success state to render here.
++      await login({ phone, otp });
+     } catch (error: any) {
+-      // Race: auto-retrieval may have already signed the user in, which makes a
+-      // late manual confirm() throw session-expired. If a user now exists, let
+-      // the listener finish instead of surfacing a false error.
+-      if (auth().currentUser) return;
+       setIsLoginLoading(false);
+-      showAlert(t('invalidOtp') || 'Invalid OTP', firebaseErrorMessage(error));
++      showAlert(t('invalidOtp') || 'Invalid OTP', authErrorMessage(error));
+     }
+   };
+ 
+   const handleResendOTP = async () => {
+     setIsOtpLoading(true);
+     try {
+-      const e164Phone = `+91${phone}`;
+-      const conf = await auth().signInWithPhoneNumber(e164Phone, true);
+-      setConfirmation(conf);
++      // Same call as the first send. The server invalidates whatever code it
++      // issued before, so an SMS still in flight from the previous attempt
++      // cannot be used once this one is requested.
++      await sendOtp({ phone });
+       setResendTimer(60);
+       setOtp('');
+       showAlert(t('otpResent'), t('newCodeSent'));
+     } catch (error: any) {
+-      showAlert(t('failedResend') || 'Failed to resend', firebaseErrorMessage(error));
++      showAlert(t('failedResend') || 'Failed to resend', authErrorMessage(error));
+     } finally {
+       setIsOtpLoading(false);
+     }

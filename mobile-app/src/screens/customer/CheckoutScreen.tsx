@@ -6,7 +6,7 @@ import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context'
 import { useAuth } from '../../hooks/useAuth';
 import { useQuery } from '@tanstack/react-query';
 import { apiRequest } from '../../lib/queryClient';
-import { Banknote, ShieldCheck, ArrowLeft, Smartphone } from 'lucide-react-native';
+import { ShieldCheck, ArrowLeft, Smartphone } from 'lucide-react-native';
 import { useTranslation } from '../../contexts/LanguageContext';
 // Lazy import to prevent native module crash on startup
 let RazorpayCheckout: any = null;
@@ -31,7 +31,6 @@ export default function CheckoutScreen({ route, navigation }: any) {
   const groupId = route.params?.groupId || null;
   const unassignAfter = route.params?.unassignAfter || false;
   const [isProcessing, setIsProcessing] = useState(false);
-  const [method, setMethod] = useState<'online' | 'cod'>('online');
 
   const { data: groupBill, isLoading: groupLoading } = useQuery<any>({
     queryKey: [`/api/groups/${groupId}/bill`],
@@ -56,7 +55,9 @@ export default function CheckoutScreen({ route, navigation }: any) {
       const { razorpayOrderId, key } = resp;
 
       if (!key || !razorpayOrderId) {
-        throw new Error('Payment initialization failed. Please try again.');
+        // The server refuses for reasons retrying will not fix - already paid,
+        // not your bill - so say which one rather than "try again".
+        throw new Error(resp?.message || 'Payment initialization failed. Please try again.');
       }
 
       // Step 2: Open Razorpay checkout (real SDK)
@@ -65,7 +66,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
         image: 'https://dooodhwala.com/logo.png',
         currency: 'INR',
         key,
-        amount: Math.round(amount * 100), // paise
+        amount: resp?.amount ?? Math.round(amount * 100), // paise; the server's figure comes from the bill
         name: 'DOOODHWALA',
         order_id: razorpayOrderId,
         prefill: {
@@ -128,49 +129,6 @@ export default function CheckoutScreen({ route, navigation }: any) {
     }
   };
 
-  const handleCODOrder = async () => {
-    setIsProcessing(true);
-    try {
-      const codRes = await apiRequest({
-        url: '/api/payments/cod/create-order', method: 'POST',
-        body: {
-          amount, orderId,
-          // No fake fallbacks — the server derives customer/milkman from the bill.
-          customerId: customerProfile?.id ?? null,
-          milkmanId: customerProfile?.assignedMilkmanId ?? null,
-          description,
-          customerPhone: user?.phone?.replace('+91', '') || user?.phone,
-          deliveryAddress: customerProfile?.address || 'Delivery location',
-          userId: user?.id,
-          paymentType,
-          groupId,
-        },
-      });
-      const resp: any = await codRes.json();
-      if (resp.success) {
-        if (resp.codOTP) {
-          // Show the code and hold the screen until they acknowledge it — the
-          // old version auto-navigated after 2 seconds, which was long enough
-          // to lose a code the customer had not written down yet.
-          Alert.alert(
-            `Your code is ${resp.codOTP}`,
-            `Tell this code to your milkman when you pay ₹${amount} in cash. It is also saved in your notifications.`,
-            [{ text: 'Got it', onPress: () => navigation.navigate('CustomerHome') }],
-          );
-        } else {
-          Alert.alert(
-            'Cash payment ready',
-            `Pay ₹${amount} in cash. Your payment code is in your notifications — show it to your milkman.`,
-            [{ text: 'OK', onPress: () => navigation.navigate('CustomerHome') }],
-          );
-        }
-      } else throw new Error(resp.message || 'Failed to place COD order');
-    } catch (e: any) {
-      Alert.alert('Order Failed', e.message || "Failed to place order. Please try again.");
-      setIsProcessing(false);
-    }
-  };
-
   if (profileLoading || (paymentType === 'consolidated' && groupLoading)) {
     return (
       <View style={styles.loaderContainer}>
@@ -214,19 +172,13 @@ export default function CheckoutScreen({ route, navigation }: any) {
           )}
         </View>
 
-        {/* Two real choices. The old screen listed ten payment buttons — Google
-            Pay, PhonePe, cards, wallets — that every one opened the same
-            Razorpay sheet, which then asked for the method again. Razorpay owns
-            method selection; this screen only asks pay-now or pay-on-delivery. */}
-        <Text style={styles.sectionLabel} numberOfLines={1}>{t('howToPay')}</Text>
+        {/* One way to pay, so nothing to choose between. The heading states
+            what is accepted instead of asking "how will you pay?", which reads
+            oddly above a single answer. Razorpay owns the real method
+            selection — UPI, card, net banking — on its own sheet. */}
+        <Text style={styles.sectionLabel} numberOfLines={1}>{t('payment')}</Text>
 
-        <TouchableOpacity
-          style={[styles.option, method === 'online' && styles.optionActive]}
-          onPress={() => setMethod('online')}
-          activeOpacity={0.8}
-          accessibilityRole="radio"
-          accessibilityState={{ selected: method === 'online' }}
-        >
+        <View style={[styles.option, styles.optionActive]}>
           <View style={[styles.optionIcon, { backgroundColor: isDark ? 'rgba(37,99,235,0.2)' : '#E4EAF3' }]}>
             <Smartphone size={20} color={colors.primary} />
           </View>
@@ -234,39 +186,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
             <Text style={styles.optionTitle} numberOfLines={1}>{t('payOnline')}</Text>
             <Text style={styles.optionDesc} numberOfLines={2}>{t('payOnlineDesc')}</Text>
           </View>
-          <View style={[styles.radio, method === 'online' && styles.radioOn]}>
-            {method === 'online' && <View style={styles.radioDot} />}
-          </View>
-        </TouchableOpacity>
-
-        <TouchableOpacity
-          style={[styles.option, method === 'cod' && styles.optionActive]}
-          onPress={() => setMethod('cod')}
-          activeOpacity={0.8}
-          accessibilityRole="radio"
-          accessibilityState={{ selected: method === 'cod' }}
-        >
-          <View style={[styles.optionIcon, { backgroundColor: isDark ? 'rgba(22,163,74,0.2)' : '#DFF0E6' }]}>
-            <Banknote size={20} color="#2F7D5B" />
-          </View>
-          <View style={styles.optionText}>
-            <Text style={styles.optionTitle} numberOfLines={1}>{t('cashOnDelivery')}</Text>
-            <Text style={styles.optionDesc} numberOfLines={2}>{t('codDesc')}</Text>
-          </View>
-          <View style={[styles.radio, method === 'cod' && styles.radioOn]}>
-            {method === 'cod' && <View style={styles.radioDot} />}
-          </View>
-        </TouchableOpacity>
-
-        {/* Only what changes by choice — three lines, not a wall of features. */}
-        {method === 'cod' && (
-          <View style={styles.note}>
-            <Text style={styles.noteTitle} numberOfLines={1}>{t('atDelivery')}</Text>
-            <Text style={styles.noteLine}>1. {t('codStep1')} ₹{amount}</Text>
-            <Text style={styles.noteLine}>2. {t('codStep2')}</Text>
-            <Text style={styles.noteLine}>3. {t('codStep3')}</Text>
-          </View>
-        )}
+        </View>
       </ScrollView>
 
       {/* The action stays pinned so it is reachable without scrolling back —
@@ -275,8 +195,8 @@ export default function CheckoutScreen({ route, navigation }: any) {
           is the worst place in the app for this to happen. */}
       <View style={[styles.footer, { paddingBottom: 16 + insets.bottom }]}>
         <TouchableOpacity
-          style={[styles.payBtn, method === 'cod' && styles.payBtnCod, isProcessing && styles.payBtnBusy]}
-          onPress={method === 'cod' ? handleCODOrder : handleRazorpayPayment}
+          style={[styles.payBtn, isProcessing && styles.payBtnBusy]}
+          onPress={handleRazorpayPayment}
           disabled={isProcessing}
           activeOpacity={0.85}
         >
@@ -284,7 +204,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
             ? <ActivityIndicator color="#FFFFFF" />
             : (
               <Text style={styles.payBtnText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8}>
-                {method === 'cod' ? `${t('confirmOrder')} · ₹${amount}` : `${t('pay')} ₹${amount}`}
+                {`${t('pay')} ₹${amount}`}
               </Text>
             )}
         </TouchableOpacity>
@@ -292,7 +212,7 @@ export default function CheckoutScreen({ route, navigation }: any) {
         <View style={styles.secureRow}>
           <ShieldCheck size={13} color={colors.mutedForeground} />
           <Text style={styles.secureText} numberOfLines={2}>
-            {method === 'cod' ? t('nothingChargedNow') : t('securedByRazorpay')}
+            {t('securedByRazorpay')}
           </Text>
         </View>
       </View>
@@ -346,19 +266,7 @@ const createStyles = (colors: any, isDark: boolean, fontFamily: string, fontFami
   optionText: { flex: 1, minWidth: 0 },
   optionTitle: { fontSize: 16, color: colors.foreground, fontFamily: fontFamilyBold, fontWeight: '700' },
   optionDesc: { fontSize: 13, color: colors.mutedForeground, fontFamily, marginTop: 2, lineHeight: 18 },
-  radio: {
-    width: 22, height: 22, borderRadius: 11, borderWidth: 2, borderColor: colors.border,
-    justifyContent: 'center', alignItems: 'center',
-  },
-  radioOn: { borderColor: colors.primary },
-  radioDot: { width: 10, height: 10, borderRadius: 5, backgroundColor: colors.primary },
 
-  note: {
-    backgroundColor: isDark ? 'rgba(255,255,255,0.04)' : '#F8FAFC',
-    borderRadius: 14, padding: 16, marginTop: 6, gap: 4,
-  },
-  noteTitle: { fontSize: 13, color: colors.foreground, fontFamily: fontFamilyBold, fontWeight: '700', marginBottom: 2 },
-  noteLine: { fontSize: 13, color: colors.mutedForeground, fontFamily, lineHeight: 20 },
 
   footer: {
     paddingHorizontal: 16, paddingTop: 12, paddingBottom: 16,
@@ -368,7 +276,6 @@ const createStyles = (colors: any, isDark: boolean, fontFamily: string, fontFami
     height: 54, borderRadius: 14, backgroundColor: colors.primary,
     justifyContent: 'center', alignItems: 'center', paddingHorizontal: 16,
   },
-  payBtnCod: { backgroundColor: colors.success },
   payBtnBusy: { opacity: 0.7 },
   payBtnText: { fontSize: 17, color: '#FFFFFF', fontFamily: fontFamilyBold, fontWeight: '700' },
   secureRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 6 },

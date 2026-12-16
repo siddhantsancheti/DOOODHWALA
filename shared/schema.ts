@@ -36,8 +36,6 @@ export const users = pgTable("users", {
   lastName: varchar("last_name"),
   profileImageUrl: varchar("profile_image_url"),
   userType: varchar("user_type"), // "customer", "milkman", or "admin" - nullable to allow onboarding
-  stripeCustomerId: varchar("stripe_customer_id"),
-  stripeSubscriptionId: varchar("stripe_subscription_id"),
   isVerified: boolean("is_verified").default(false),
   fcmToken: varchar("fcm_token", { length: 255 }), // Firebase Cloud Messaging token for mobile push notifications
   // Location fields for proximity notifications
@@ -158,16 +156,12 @@ export const payments = pgTable("payments", {
   amount: decimal("amount", { precision: 10, scale: 2 }).notNull(),
   currency: varchar("currency").notNull().default("INR"),
   status: varchar("status").notNull().default("pending"), // "pending", "processing", "completed", "failed", "refunded"
-  paymentMethod: varchar("payment_method").notNull(), // "razorpay", "stripe", "upi", "card", "netbanking", "cod"
+  paymentMethod: varchar("payment_method").notNull(), // "razorpay", "upi", "card", "netbanking", "cod"
 
   // Razorpay specific fields
   razorpayOrderId: varchar("razorpay_order_id"),
   razorpayPaymentId: varchar("razorpay_payment_id"),
   razorpaySignature: varchar("razorpay_signature"),
-
-  // Stripe specific fields
-  stripePaymentIntentId: varchar("stripe_payment_intent_id"),
-  stripeChargeId: varchar("stripe_charge_id"),
 
   // Transaction metadata
   paymentDetails: jsonb("payment_details").default({}), // Store additional payment info
@@ -237,7 +231,6 @@ export const bills = pgTable("bills", {
   dueDate: timestamp("due_date").notNull(),
   paidAt: timestamp("paid_at"),
   paidBy: varchar("paid_by").references(() => users.id), // Which family member paid
-  stripePaymentIntentId: varchar("stripe_payment_intent_id"),
   createdAt: timestamp("created_at").defaultNow(),
   updatedAt: timestamp("updated_at").defaultNow(),
 });

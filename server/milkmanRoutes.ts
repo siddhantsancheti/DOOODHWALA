@@ -5,8 +5,6 @@ import { eq, asc, and, inArray } from "drizzle-orm";
 import jwt from "jsonwebtoken";
 import { type AuthRequest } from "./middleware/auth";
 import { vendorCommissionPercent } from "./services/platformFees";
-import multer from "multer";
-import { getStorage } from "firebase-admin/storage";
 import "./services/fcmService"; // initialises firebase-admin, which Storage needs
 import { callerIdentities } from "./services/access";
 
@@ -98,100 +96,10 @@ async function currentMilkman(req: AuthRequest) {
     return milkman ?? null;
 }
 
-// ── PAN card image ───────────────────────────────────────────────────────────
-//
-// An identity document is not chat media. Chat attachments are written to a
-// public path with a signed URL that never expires, which is right for a photo
-// of a milk crate and wrong for a PAN card. These go to a separate prefix, only
-// the storage path is recorded, and a link is minted on demand — short-lived,
-// and only for the milkman himself or an admin.
-import { STORAGE_BUCKET as KYC_BUCKET } from "./services/firebaseStorage";
-const kycUpload = multer({
-    storage: multer.memoryStorage(),
-    limits: { fileSize: 8 * 1024 * 1024 },
-    fileFilter: (_req, file, cb) => {
-        // Photographs only. A PDF or a document here is either a mistake or
-        // someone probing what the endpoint will accept.
-        cb(null, /^image\/(jpe?g|png|heic|heif|webp)$/i.test(file.mimetype));
-    },
-});
-
-// POST /api/milkmen/pan-image
-//
-// Keyed to the user, not the milkman row.
-//
-// A new milkman has no milkmen row until he taps Complete Setup — but the form
-// will not submit without the photo, and this endpoint used to require the row.
-// That was a deadlock: nobody could sign up. The file is stored under the
-// user's own prefix, which exists the moment he logs in, and the path travels
-// back to the client so it can be saved with the profile.
-router.post("/pan-image", kycUpload.single("file"), async (req: AuthRequest, res) => {
-    try {
-        if (!req.file) return res.status(400).json({ message: "Attach a photo of your PAN card" });
-
-        const userId = req.user!.id;
-        const ext = (req.file.mimetype.split("/")[1] || "jpg").replace("jpeg", "jpg");
-        const path = `kyc/milkmen/user-${userId}/pan-${Date.now()}.${ext}`;
-
-        await getStorage().bucket(KYC_BUCKET).file(path).save(req.file.buffer, {
-            contentType: req.file.mimetype,
-            resumable: false,
-            metadata: { contentType: req.file.mimetype, cacheControl: "private, max-age=0" },
-        });
-
-        // If he already has a profile, record it now. If he does not, the path
-        // goes back with the response and is saved when the profile is created.
-        const milkman = await currentMilkman(req);
-        if (milkman) {
-            await db.update(milkmen)
-                .set({ panImageUrl: path, verificationStatus: "pending", updatedAt: new Date() })
-                .where(eq(milkmen.id, milkman.id));
-        }
-
-        res.json({ success: true, uploaded: true, path });
-    } catch (error) {
-        console.error("PAN upload error:", error);
-        res.status(500).json({ message: "Could not upload the photo. Please try again." });
-    }
-});
-
-/**
- * A PAN path is only acceptable if it sits under this user's own prefix.
- * Without the check, a client could name someone else's file and attach it to
- * their profile.
- */
-function ownsPanPath(userId: string, path: unknown): path is string {
-    return typeof path === "string" && path.startsWith(`kyc/milkmen/user-${userId}/`);
-}
-
-// GET /api/milkmen/pan-image — a link that works for fifteen minutes.
-router.get("/pan-image", async (req: AuthRequest, res) => {
-    try {
-        const me = await callerIdentities(req);
-        const requested = req.query.milkmanId ? parseInt(req.query.milkmanId as string) : null;
-
-        // A milkman may see his own. An admin may see anyone's, because someone
-        // has to check them. Nobody else, ever.
-        const targetId = me.isAdmin && requested ? requested : me.milkmanId;
-        if (targetId == null) return res.status(403).json({ message: "Not authorized" });
-        if (!me.isAdmin && requested != null && requested !== me.milkmanId) {
-            return res.status(403).json({ message: "Not authorized" });
-        }
-
-        const [milkman] = await db.select().from(milkmen).where(eq(milkmen.id, targetId)).limit(1);
-        if (!milkman?.panImageUrl) return res.status(404).json({ message: "No PAN photo on file" });
-
-        const [url] = await getStorage()
-            .bucket(KYC_BUCKET)
-            .file(milkman.panImageUrl)
-            .getSignedUrl({ action: "read", expires: Date.now() + 15 * 60 * 1000 });
-
-        res.json({ url, expiresInMinutes: 15 });
-    } catch (error) {
-        console.error("PAN fetch error:", error);
-        res.status(500).json({ message: "Could not open the photo" });
-    }
-});
+// PAN card photos are no longer collected. The number alone identifies who
+// we pay, and an image of a government ID is a liability to hold. The
+// pan_image_url column stays so photos taken before this change are still
+// accounted for; nothing writes to it now.
 
 // GET /api/milkmen/households — the milkman's customers as doors, not people.
 //
@@ -547,7 +455,6 @@ router.post("/", async (req: AuthRequest, res) => {
             bankName,
             upiId,
             panNumber,
-            panImagePath,
         } = req.body;
 
         // Check if milkman profile already exists
@@ -579,9 +486,6 @@ router.post("/", async (req: AuthRequest, res) => {
                     ...(bankName !== undefined ? { bankName } : {}),
                     ...(upiId !== undefined ? { upiId } : {}),
                     ...(panNumber !== undefined ? { panNumber } : {}),
-                    ...(ownsPanPath(userId, panImagePath)
-                        ? { panImageUrl: panImagePath, verificationStatus: "pending" }
-                        : {}),
                     updatedAt: new Date(),
                 })
                 .where(eq(milkmen.id, existingMilkman.id))
@@ -628,7 +532,6 @@ router.post("/", async (req: AuthRequest, res) => {
                 bankName,
                 upiId,
                 panNumber,
-                ...(ownsPanPath(userId, panImagePath) ? { panImageUrl: panImagePath } : {}),
                 deliverySlots: deliverySlots || [
                     { id: 1, name: "Morning", startTime: "06:00", endTime: "09:00", isActive: true },
                     { id: 2, name: "Evening", startTime: "17:00", endTime: "20:00", isActive: true }
