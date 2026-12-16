@@ -15,6 +15,11 @@ echo "==> Backing up before deploying"
 echo "==> Pulling main"
 git fetch origin
 git checkout main
+# The `npm install` fallback below rewrites package-lock.json, and the next
+# deploy then dies on "local changes would be overwritten by merge" before it
+# pulls anything. The committed lockfile is the authoritative one, so throw
+# away whatever the last install left behind rather than failing every time.
+git checkout -- package-lock.json 2>/dev/null || true
 git pull --ff-only origin main
 
 echo "==> Installing"
