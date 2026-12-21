@@ -14,6 +14,8 @@ import { MapPin, Truck, Clock, CreditCard, Plus, X } from 'lucide-react-native';
 import { useTranslation } from '../contexts/LanguageContext';
 import SelectField from '../components/SelectField';
 import { INDIA_STATES } from '../lib/indiaStates';
+import { citiesForState } from '../lib/indiaCities';
+import LocationPicker, { PickedLocation } from '../components/LocationPicker';
 
 export default function MilkmanProfileSetupScreen({ navigation }: any) {
   const { logout } = useAuth();
@@ -24,6 +26,10 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [locationAutoCapture, setLocationAutoCapture] = useState<'idle' | 'capturing' | 'captured' | 'failed'>('idle');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  // Where the phone is. Used ONLY to open the map somewhere sensible - it is
+  // never what gets saved, because the phone is often not at the dairy.
+  const [gpsHint, setGpsHint] = useState<PickedLocation | null>(null);
   const [focusedField, setFocusedField] = useState('');
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const isMounted = useRef(true);
@@ -46,7 +52,7 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
   });
 
   const [dairyItems, setDairyItems] = useState([
-    { name: t('freshMilk'), unit: 'per litre', price: '50', isCustom: false },
+    { name: t('cowMilk'), unit: 'per litre', price: '50', isCustom: false },
     { name: t('buffaloMilk'), unit: 'per litre', price: '', isCustom: false },
   ]);
 
@@ -75,43 +81,25 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
       }
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       if (!isMounted.current) return;
-      setFormData(prev => ({
-        ...prev,
-        latitude: loc.coords.latitude.toString(),
-        longitude: loc.coords.longitude.toString(),
-      }));
+      setGpsHint({ latitude: loc.coords.latitude, longitude: loc.coords.longitude });
       setLocationAutoCapture('captured');
     } catch {
       if (isMounted.current) setLocationAutoCapture('failed');
     }
   };
 
-  const getCurrentLocation = async () => {
-    setIsLocating(true);
-    try {
-      let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Please enable location permission in Settings.');
-        return;
-      }
-      let location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setFormData(prev => ({
-        ...prev,
-        latitude: location.coords.latitude.toString(),
-        longitude: location.coords.longitude.toString(),
-      }));
-      setLocationAutoCapture('captured');
-    } catch (error) {
-      Alert.alert(t('error'), 'Could not get your location. Please try again.');
-    } finally {
-      setIsLocating(false);
-    }
-  };
 
   const handleSubmit = async () => {
     setSubmitAttempted(true);
     if (!formData.contactName || !formData.businessName || !formData.address || !formData.city) {
       Alert.alert(t('requiredFields'), t('fillRequired'));
+      return;
+    }
+
+    // No longer captured silently, so it can genuinely be absent. An empty
+    // location is better than a wrong one, but neither delivers milk.
+    if (!formData.latitude || !formData.longitude) {
+      Alert.alert(t('requiredFields'), t('locationRequired'));
       return;
     }
 
@@ -198,6 +186,7 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
 
   const update = (key: string, val: string) => setFormData({ ...formData, [key]: val });
   const isValid = formData.contactName && formData.businessName && formData.address && formData.city
+    && formData.latitude && formData.longitude
     && formData.bankAccountNumber && formData.bankIfscCode && formData.panNumber;
 
   const errorColor = '#A8382F';
@@ -293,21 +282,19 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
                 styles.locationBtn,
                 formData.latitude ? { borderColor: '#3E9B72', backgroundColor: isDark ? 'rgba(34,197,94,0.08)' : '#F1F8F3' } : {},
               ]}
-              onPress={getCurrentLocation}
-              disabled={isLocating || locationAutoCapture === 'capturing'}
+              onPress={() => setPickerOpen(true)}
+              disabled={isLocating}
               activeOpacity={0.7}
             >
-              {(isLocating || locationAutoCapture === 'capturing') ? (
+              {isLocating ? (
                 <ActivityIndicator size="small" color="#22406E" style={{ marginRight: 8 }} />
               ) : (
                 <MapPin size={20} color={formData.latitude ? '#3E9B72' : '#22406E'} style={{ marginRight: 8 }} />
               )}
               <Text style={[styles.locationBtnText, formData.latitude ? { color: '#3E9B72' } : {}]}>
-                {locationAutoCapture === 'capturing'
-                  ? 'Detecting location…'
-                  : formData.latitude
-                  ? `✓ Location captured (${parseFloat(formData.latitude).toFixed(4)}, ${parseFloat(formData.longitude).toFixed(4)})`
-                  : t('getCurrentLocation')}
+                {formData.latitude
+                  ? `\u2713 ${t('locationSetTapToChange')} (${parseFloat(formData.latitude).toFixed(4)}, ${parseFloat(formData.longitude).toFixed(4)})`
+                  : t('setShopLocationCta')}
               </Text>
             </TouchableOpacity>
             
@@ -339,14 +326,34 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
               {fieldError('address') && <Text style={styles.fieldErrorText}>{t('addressRequired')}</Text>}
             </View>
 
+            {/* State first: the city list below is keyed off it. */}
+            <View style={styles.marginTop}>
+              <Text style={styles.label}>{t('state')}</Text>
+              <SelectField
+                value={formData.state}
+                options={INDIA_STATES}
+                onChange={(val) => setFormData({ ...formData, state: val, city: '' })}
+                placeholder="Select state"
+                title="Select state"
+                searchable
+              />
+            </View>
+
             <View style={[styles.gridRow, styles.marginTop]}>
               <View style={styles.gridCol}>
                 <Text style={[styles.label, { color: fieldError('city') ? colors.destructive : colors.foreground }]} numberOfLines={1}>
                   {t('city')} <Text style={styles.required}>*</Text>
                 </Text>
-                <View style={[styles.inputRow, focusedField === 'city' && styles.inputFocused, fieldError('city') && { borderColor: colors.destructive, borderWidth: 2 }]}>
-                  <TextInput style={styles.input} placeholder="Mumbai" placeholderTextColor={colors.mutedForeground} value={formData.city} onChangeText={(val) => update('city', val)} onFocus={() => setFocusedField('city')} onBlur={() => setFocusedField('')} returnKeyType="next" />
-                </View>
+                <SelectField
+                  value={formData.city}
+                  options={citiesForState(formData.state)}
+                  onChange={(val) => update('city', val)}
+                  placeholder={formData.state ? 'Select city' : 'Choose state first'}
+                  title="Select city"
+                  searchable
+                  disabled={!formData.state}
+                  hasError={!!fieldError('city')}
+                />
                 {fieldError('city') && <Text style={styles.fieldErrorText}>{t('cityRequired')}</Text>}
               </View>
               <View style={[styles.gridCol, { marginLeft: 10 }]}>
@@ -355,18 +362,6 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
                   <TextInput style={styles.input} placeholder="411001" placeholderTextColor={colors.mutedForeground} keyboardType="number-pad" maxLength={6} value={formData.pincode} onChangeText={(val) => update('pincode', val.replace(/[^0-9]/g, ''))} onFocus={() => setFocusedField('pincode')} onBlur={() => setFocusedField('')} returnKeyType="next" />
                 </View>
               </View>
-            </View>
-
-            <View style={styles.marginTop}>
-              <Text style={styles.label}>{t('state')}</Text>
-              <SelectField
-                value={formData.state}
-                options={INDIA_STATES}
-                onChange={(val) => update('state', val)}
-                placeholder="Select state"
-                title="Select state"
-                searchable
-              />
             </View>
           </View>
 
@@ -512,6 +507,21 @@ export default function MilkmanProfileSetupScreen({ navigation }: any) {
           </TouchableOpacity>
         </ScrollView>
       </KeyboardAvoider>
+
+      <LocationPicker
+        visible={pickerOpen}
+        initialLatitude={formData.latitude || gpsHint?.latitude}
+        initialLongitude={formData.longitude || gpsHint?.longitude}
+        onCancel={() => setPickerOpen(false)}
+        onConfirm={(loc) => {
+          setFormData(prev => ({
+            ...prev,
+            latitude: loc.latitude.toString(),
+            longitude: loc.longitude.toString(),
+          }));
+          setPickerOpen(false);
+        }}
+      />
     </SafeAreaView>
   );
 }
