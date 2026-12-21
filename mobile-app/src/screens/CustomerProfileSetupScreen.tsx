@@ -11,6 +11,7 @@ import { useAuth } from '../hooks/useAuth';
 import { apiRequest } from '../lib/queryClient';
 import { useQueryClient } from '@tanstack/react-query';
 import * as Location from 'expo-location';
+import LocationPicker, { PickedLocation } from '../components/LocationPicker';
 import { MapPin, Camera, User, Search } from 'lucide-react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { lightColors, darkColors, fontSize, fontWeight, borderRadius, spacing } from '../theme';
@@ -42,11 +43,18 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isLocating, setIsLocating] = useState(false);
   const [locationAutoCapture, setLocationAutoCapture] = useState<'idle' | 'capturing' | 'captured' | 'failed'>('idle');
+  const [pickerOpen, setPickerOpen] = useState(false);
+  // Where the phone is - only ever used to open the map somewhere sensible.
+  // A customer setting up at work would otherwise have milk delivered there.
+  const [gpsHint, setGpsHint] = useState<PickedLocation | null>(null);
   const [focusedField, setFocusedField] = useState('');
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const isMounted = useRef(true);
 
-  // ── Auto-capture location silently on screen load ──────────────────────────
+  // ── Read the phone's position on load, to open the map near it ────────────
+  // This does NOT become the delivery address. It used to, silently, which
+  // meant a customer who signed up at work had milk sent to the office every
+  // morning and no way to see why. Only a confirmed map pin is saved now.
   useEffect(() => {
     isMounted.current = true;
     captureLocationSilently();
@@ -68,11 +76,7 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
       }
       const loc = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced });
       if (!isMounted.current) return;
-      setFormData(prev => ({
-        ...prev,
-        latitude: loc.coords.latitude.toString(),
-        longitude: loc.coords.longitude.toString(),
-      }));
+      setGpsHint({ latitude: loc.coords.latitude, longitude: loc.coords.longitude });
       setLocationAutoCapture('captured');
     } catch {
       if (isMounted.current) setLocationAutoCapture('failed');
@@ -80,27 +84,6 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
   };
 
   // ── Manual re-capture (button press) ──────────────────────────────────────
-  const getCurrentLocation = async () => {
-    setIsLocating(true);
-    try {
-      let { status } = await Location.requestForegroundPermissionsAsync();
-      if (status !== 'granted') {
-        Alert.alert('Permission Denied', 'Please enable location permission in Settings.');
-        return;
-      }
-      let location = await Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.High });
-      setFormData(prev => ({
-        ...prev,
-        latitude: location.coords.latitude.toString(),
-        longitude: location.coords.longitude.toString(),
-      }));
-      setLocationAutoCapture('captured');
-    } catch (error) {
-      Alert.alert(t('error'), 'Could not get your location. Please try again.');
-    } finally {
-      setIsLocating(false);
-    }
-  };
 
   // Build a single address string from the structured fields.
   const buildAddressString = () =>
@@ -140,6 +123,13 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
     setSubmitAttempted(true);
     if (!formData.name || !formData.email || !formData.streetName || !formData.area || !formData.city || !formData.pincode) {
       Alert.alert(t('requiredFields'), t('fillRequired'));
+      return;
+    }
+
+    // Not captured silently any more, so it can genuinely be missing. A wrong
+    // delivery point is a failed delivery every morning, not a one-off.
+    if (!formData.latitude || !formData.longitude) {
+      Alert.alert(t('requiredFields'), t('setDeliveryLocationCta'));
       return;
     }
     
@@ -430,11 +420,11 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
                     backgroundColor: formData.latitude ? 'rgba(34,197,94,0.06)' : 'transparent',
                   }
                 ]}
-                onPress={getCurrentLocation}
-                disabled={isLocating || locationAutoCapture === 'capturing'}
+                onPress={() => setPickerOpen(true)}
+                disabled={isLocating}
                 activeOpacity={0.7}
               >
-                {(isLocating || locationAutoCapture === 'capturing') ? (
+                {isLocating ? (
                   <ActivityIndicator color={colors.mutedForeground} style={{ marginRight: 8 }} />
                 ) : (
                   <MapPin
@@ -447,11 +437,9 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
                   styles.locationBtnText,
                   { color: formData.latitude ? '#3E9B72' : colors.mutedForeground }
                 ]}>
-                  {locationAutoCapture === 'capturing'
-                    ? 'Detecting location…'
-                    : formData.latitude
-                      ? `✓ Location saved (${parseFloat(formData.latitude).toFixed(4)}, ${parseFloat(formData.longitude).toFixed(4)})`
-                      : t('getCurrentLocation')}
+                  {formData.latitude
+                    ? `✓ ${t('locationSetTapToChange')} (${parseFloat(formData.latitude).toFixed(4)}, ${parseFloat(formData.longitude).toFixed(4)})`
+                    : t('setDeliveryLocationCta')}
                 </Text>
               </TouchableOpacity>
               {locationAutoCapture === 'failed' && (
@@ -506,6 +494,22 @@ export default function CustomerProfileSetupScreen({ navigation }: any) {
           </View>
         </ScrollView>
       </KeyboardAvoider>
+
+      <LocationPicker
+        visible={pickerOpen}
+        initialLatitude={formData.latitude || gpsHint?.latitude}
+        initialLongitude={formData.longitude || gpsHint?.longitude}
+        title={t('whereIsDelivery')}
+        onCancel={() => setPickerOpen(false)}
+        onConfirm={(loc) => {
+          setFormData(prev => ({
+            ...prev,
+            latitude: loc.latitude.toString(),
+            longitude: loc.longitude.toString(),
+          }));
+          setPickerOpen(false);
+        }}
+      />
     </SafeAreaView>
   );
 }
