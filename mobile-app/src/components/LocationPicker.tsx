@@ -80,8 +80,24 @@ export default function LocationPicker({
   const cameraRef = useRef<any>(null);
 
   // Re-open at wherever the caller now points, not at the last pick.
+  //
+  // defaultSettings on <Camera> does not reliably position the map: on a real
+  // device this opened at latitude 4.2 - the Indian Ocean - with the longitude
+  // correct, so the milkman saw featureless blue and no landmark to aim at.
+  // setCamera is the same call the GPS button makes, and that one positions
+  // correctly every time, so the open path uses it too. The delay is for the
+  // ref: the Camera is not mounted on the tick the modal becomes visible.
   useEffect(() => {
-    if (visible) setCentre(start);
+    if (!visible) return;
+    setCentre(start);
+    const id = setTimeout(() => {
+      cameraRef.current?.setCamera({
+        centerCoordinate: [start.longitude, start.latitude],
+        zoomLevel: 17,
+        animationDuration: 0,
+      });
+    }, 300);
+    return () => clearTimeout(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [visible, initialLatitude, initialLongitude]);
 
