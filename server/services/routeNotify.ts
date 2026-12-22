@@ -1,15 +1,18 @@
 import { db } from "../db";
-import { chatMessages, notifications, users, familyChats, familyChatMembers, customers } from "@shared/schema";
+import { chatMessages, notifications, users } from "@shared/schema";
 import { eq, and, gte, or, inArray } from "drizzle-orm";
 import { broadcast } from "../websocket";
 import { sendPushNotification } from "./fcmService";
+import { householdCustomerIds } from "./households";
 
 // Distance (metres) within which the milkman is treated as having "reached"
 // a delivery stop. ~150 m comfortably covers arriving at a doorstep/building.
 export const PROXIMITY_THRESHOLD_M = 150;
 
 // Parse a "HH:MM" (24h) or "h:MM AM/PM" time string into minutes-of-day.
-function minutesOfDay(t?: string): number | null {
+// Exported because orderReminder needs the same parsing against the same
+// delivery-slot shape; two copies would drift the first time a format changes.
+export function minutesOfDay(t?: string): number | null {
     if (!t) return null;
     const m = t.trim().match(/^(\d{1,2}):(\d{2})\s*(AM|PM)?$/i);
     if (!m) return null;
@@ -99,37 +102,7 @@ export async function nudgeCustomerToOrder(milkman: any, customer: any): Promise
         // Work out whose order "counts" for this slot. For a lone customer that's
         // just them; for a household group it's ANY member — so once one member
         // places today's order, no member gets nudged for the rest of the day.
-        let orderCustomerIds: number[] = [customer.id];
-        let groupId: number | null = null;
-        try {
-            const memberships = await db
-                .select()
-                .from(familyChatMembers)
-                .where(eq(familyChatMembers.userId, customer.userId));
-            if (memberships.length) {
-                const chatIds = memberships.map((m) => m.chatId);
-                const [group] = await db
-                    .select()
-                    .from(familyChats)
-                    .where(and(inArray(familyChats.id, chatIds), eq(familyChats.isActive, true)))
-                    .limit(1);
-                if (group) {
-                    groupId = group.id;
-                    const members = await db
-                        .select()
-                        .from(familyChatMembers)
-                        .where(eq(familyChatMembers.chatId, group.id));
-                    const memberUserIds = members.map((m) => m.userId);
-                    const memberCustomers = await db
-                        .select()
-                        .from(customers)
-                        .where(inArray(customers.userId, memberUserIds));
-                    if (memberCustomers.length) orderCustomerIds = memberCustomers.map((c) => c.id);
-                }
-            }
-        } catch (e) {
-            console.error("[routeNotify] group lookup failed (falling back to single customer):", e);
-        }
+        const { customerIds: orderCustomerIds, groupId } = await householdCustomerIds(customer);
 
         // Skip if today's order has already been placed — by this customer, by
         // any household-group member, or tagged to the group chat.

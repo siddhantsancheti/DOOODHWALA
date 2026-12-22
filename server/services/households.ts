@@ -1,6 +1,6 @@
 import { db } from "../db";
 import { customers, familyChats, familyChatMembers } from "@shared/schema";
-import { eq, and } from "drizzle-orm";
+import { eq, and, inArray } from "drizzle-orm";
 
 /**
  * A household is one `family_chats` row: one customer account, one bill, one
@@ -16,6 +16,54 @@ import { eq, and } from "drizzle-orm";
  *
  * See docs/HOUSEHOLD_MODEL.md.
  */
+
+/**
+ * Everyone whose order counts as this customer's order.
+ *
+ * One household orders once: if the father has already asked for two litres,
+ * the mother must not be reminded that nobody has ordered. Both the proximity
+ * nudge and the timed reminder need exactly this answer, and they used to
+ * disagree about it — the reminder knew only about the single customer row, so
+ * it nagged every other member of a household that had already ordered.
+ *
+ * Best effort: a failed lookup degrades to "just this customer", which is the
+ * behaviour of a household of one and never throws at a caller mid-round.
+ */
+export async function householdCustomerIds(
+    customer: { id: number; userId: string },
+): Promise<{ customerIds: number[]; groupId: number | null }> {
+    const alone = { customerIds: [customer.id], groupId: null };
+    try {
+        const memberships = await db
+            .select()
+            .from(familyChatMembers)
+            .where(eq(familyChatMembers.userId, customer.userId));
+        if (!memberships.length) return alone;
+
+        const [group] = await db
+            .select()
+            .from(familyChats)
+            .where(and(inArray(familyChats.id, memberships.map((m) => m.chatId)), eq(familyChats.isActive, true)))
+            .limit(1);
+        if (!group) return alone;
+
+        const members = await db
+            .select()
+            .from(familyChatMembers)
+            .where(eq(familyChatMembers.chatId, group.id));
+        const memberCustomers = await db
+            .select({ id: customers.id })
+            .from(customers)
+            .where(inArray(customers.userId, members.map((m) => m.userId)));
+
+        return memberCustomers.length
+            ? { customerIds: memberCustomers.map((c) => c.id), groupId: group.id }
+            : { ...alone, groupId: group.id };
+    } catch (e) {
+        console.error("[households] member lookup failed (treating as a household of one):", e);
+        return alone;
+    }
+}
 
 function makeChatCode(): string {
     const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";

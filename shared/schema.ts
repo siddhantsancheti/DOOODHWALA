@@ -331,7 +331,7 @@ export const notifications = pgTable("notifications", {
   userId: text("user_id").notNull(), // Can be customer or milkman user ID
   title: text("title").notNull(),
   message: text("message").notNull(),
-  type: varchar("type").notNull(), // "order" | "message" | "system" | "service_request" | "proximity" | "bill"
+  type: varchar("type").notNull(), // "order" | "message" | "system" | "service_request" | "proximity" | "order_reminder" | "bill"
   relatedId: integer("related_id"), // Order ID, Message ID, Service Request ID, etc.
   isRead: boolean("is_read").default(false),
   createdAt: timestamp("created_at").defaultNow(),

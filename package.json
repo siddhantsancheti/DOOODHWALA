@@ -14,13 +14,14 @@
     "check:i18n": "node scripts/check-i18n.mjs --max 18",
     "check:idor": "node scripts/check-idor.mjs",
     "check:billing": "node scripts/check-bill-split.mjs",
-    "check:all": "npm run check && npm run check:terms && npm run check:households && npm run check:i18n && npm run check:idor && npm run check:billing && npm run check:invoice && npm run check:rates && npm run check:withdrawn && npm run check:payments && npm run check:polling",
+    "check:all": "npm run check && npm run check:terms && npm run check:households && npm run check:i18n && npm run check:idor && npm run check:billing && npm run check:invoice && npm run check:rates && npm run check:withdrawn && npm run check:payments && npm run check:polling && npm run check:reminders",
     "backfill:households": "tsx scripts/backfill-households.ts",
     "check:invoice": "tsx scripts/check-invoice-render.ts",
     "check:rates": "tsx scripts/check-rate-input.ts",
     "check:withdrawn": "node scripts/check-withdrawn.mjs",
     "check:payments": "node scripts/check-payment-integrity.mjs",
-    "check:polling": "node scripts/check-polling.mjs"
+    "check:polling": "node scripts/check-polling.mjs",
+    "check:reminders": "tsx scripts/check-order-reminder.ts"
   },
   "dependencies": {
     "@awesome-cordova-plugins/sms": "^8.1.0",

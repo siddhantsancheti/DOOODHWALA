@@ -191,6 +191,20 @@ app.use((req, res, next) => {
         }
     }, IST);
 
+    // Order reminders — every 15 minutes, firing for whichever milkmen are
+    // LEAD_HOURS from their next slot. The tick length is shared with the
+    // service so a reminder is neither missed nor sent twice; changing one
+    // without the other is why TICK_MINUTES lives there and not here.
+    cron.schedule("*/15 * * * *", async () => {
+        try {
+            const { sendOrderReminders } = await import("./services/orderReminder");
+            const n = await sendOrderReminders();
+            if (n > 0) console.log(`[orderReminder] sent ${n} reminder(s)`);
+        } catch (error) {
+            console.error("Error in order reminder job:", error);
+        }
+    }, IST);
+
     // Daily preset orders — on the hour, matched against the customer's chosen
     // send time. getHours() below is read in IST because the schedule is.
     cron.schedule("0 * * * *", async () => {
